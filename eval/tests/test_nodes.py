@@ -495,6 +495,75 @@ def test_simulate_multi_applies_both_faults(monkeypatch):
     assert len(raw["press-1.oil_c"]) == 30 + 72
 
 
+@pytest.mark.parametrize("fault", [("F6", 0.5, 60.0), ("F11", 0.9, 60.05), ("F3", 0.7, 60.0),
+                                   (("F8", 0.5, 60.0), ("F13", 0.5, 90.0))])
+def test_fault_run_equals_the_normal_run_before_its_onset(monkeypatch, fault):
+    """Before its onset a fault run is the normal run of its seed, value for value: the range rule runs
+    on a separate plant (2026-10-28). On the plant that runs, it moved the cooling pump's operating point
+    and gave a start transient (LOG-125). A short run: 2 min warm-up, the onset 60 s after it."""
+    monkeypatch.setattr(N, "WARMUP_S", 120.0)
+    monkeypatch.setattr(N, "_VERSION", [])
+    normal, _ = N.simulate(40000, 0.05)
+    multi = isinstance(fault[0], tuple)
+    raw, info = N.simulate_multi(40000, 0.05, fault) if multi else N.simulate(40000, 0.05, fault)
+    before = info["lead"] + 60                                    # the samples before the first onset
+    assert set(raw) == set(normal)
+    for t, col in normal.items():
+        assert [repr(v) for v in raw[t][:before]] == [repr(v) for v in col[:before]], t
+    if fault[0] != "F3":                                          # (a jam acts only when the conveyor moves)
+        assert any(raw[t][before + 30:] != normal[t][before + 30:] for t in normal)    # and the fault acts
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_one_cycle_dip_shows_for_any_onset(monkeypatch, multi):
+    """A level-0 F11 dip lasts one cycle (20 ms, IEC 61000-4-11 class 3). It shows in incomer-1.v_min_v,
+    the lowest 11 kV voltage of the last second, in one poll, wherever its onset falls in a step of
+    0.1 s: the plant steps to the clearing time (fault_step). Before 2026-10-28 it showed only when the
+    onset fell less than 20 ms before a step."""
+    monkeypatch.setattr(N, "WARMUP_S", 60.0)
+    monkeypatch.setattr(N, "_VERSION", [])
+    for frac in (0.0, 0.004, 0.019, 0.021, 0.05, 0.079, 0.081, 0.099):
+        fault = ("F11", 0.9, 20.0 + frac)                      # severity 0.9: the level 0 pu
+        raw, info = N.simulate_multi(40000, 0.01, (fault,)) if multi else N.simulate(40000, 0.01, fault)
+        assert (info["faults"][0] if multi else info)["magnitude"] == 0.0
+        v = np.asarray(raw["incomer-1.v_min_v"])
+        low = np.flatnonzero(v < 0.5 * 11000.0)
+        assert len(low) == 1 and info["lead"] + 20 <= low[0] <= info["lead"] + 21, (frac, low)
+        assert v[low[0]] < 100.0 and min(raw["incomer-1.voltage_v"]) > 10_000.0   # the present value misses it
+
+
+def test_fault_step_clears_inside_a_step():
+    """fault_step: a fault goes on at the start of the first step at or after its onset and clears its
+    duration later, inside the step by a sub-step; the plant clock stays on whole steps. A clearing time
+    within FAULT_TOL_S of a step clears at that step (no sub-step)."""
+    log = []
+
+    class Grid:
+        def dip(self, m):
+            log.append(("dip", m))
+
+        def clear(self):
+            log.append(("clear",))
+
+    class Plant:                                                  # a stand-in: the step and the grid only
+        t, grid = 0.0, Grid()
+
+        def step(self, dt):
+            log.append(("step", dt))
+            self.t += dt
+    p = Plant()
+    ends = {"F11": (1.0, 0.0, "IEC levels")}
+    f = N.fault_plan("F11", 0.9, 0.25 - N.WARMUP_S, ends)        # level 0 pu, 1 cycle: on at 0.3 s
+    g = N.fault_plan("F11", 0.6, 0.5 - N.WARMUP_S, ends)         # level 0.4 pu, 10 cycles: on at 0.5 s
+    for _ in range(9):
+        N.fault_step(p, [f, g], 0.1)
+    assert f["on_t"] == pytest.approx(0.3) and f["off_t"] == pytest.approx(0.32) and f["state"] == "cleared"
+    assert g["on_t"] == pytest.approx(0.5) and g["off_t"] == pytest.approx(0.7) and g["state"] == "cleared"
+    kinds = [x[0] if x[0] != "step" else ("step" if abs(x[1] - 0.1) < 1e-9 else round(x[1], 6)) for x in log]
+    assert kinds == ["step"] * 3 + ["dip", 0.02, "clear", 0.08] + ["step", "dip", "step", "step", "clear"] + ["step"] * 2
+    assert p.t == sum([0.1] * 9)                                  # the clock of whole steps
+
+
 def test_crossings_and_a_second_fault_on_an_alarmed_machine():
     """Sum 0 passes its limit early (the first fault); sum 1 starts at 60 and passes later (a second
     fault). crossings() reports both, each with its own change point; score_pair counts the second
@@ -608,16 +677,18 @@ def _counter_runs(seed=31):
 
 
 def test_command_changes_carry_the_cycle():
-    """With cmd_delta a numeric command also enters as its change since the last sample: the counter's
-    pause marks the stroke, which its level and its filters do not resolve (2026-10-22)."""
+    """With cmd_delta (the default since 2026-10-28) a PLC counter among the commands also enters as its
+    change since the last sample: the counter's pause marks the stroke, which its level and its filters do
+    not resolve (2026-10-22). Without it (--no-cmd-delta) the node has no change input."""
     run = _counter_runs()
     doc = {"feeds": ["m.v"], "commands": ["m.count"], "measures": ["m.p"], "asset": "m", "loop_outputs": []}
     fit, cal = [(i, run(1200)) for i in range(3)], [(9, run(1200)), (10, run(1200))]
-    plain = N.Node("m", doc, "cusumk").train(fit, cal)
-    nd = N.Node("m", doc, "cusumk")
-    nd.cmd_delta = True
-    nd.train(fit, cal)
-    assert nd.delta_in == ["m.count"] and nd.model.inputs[-1] == "d:m.count"
+    plain = N.Node("m", doc, "cusumk")
+    plain.cmd_delta = False
+    plain.train(fit, cal)
+    assert plain.delta_in == [] and plain.model.inputs == ["m.v", "m.count"]
+    nd = N.Node("m", doc, "cusumk").train(fit, cal)
+    assert nd.cmd_delta and nd.delta_in == ["m.count"] and nd.model.inputs[-1] == "d:m.count"
     r = run(50)
     U, _ = nd.matrices(r)
     assert U[0, -1] == 0.0 and np.array_equal(U[1:, -1], np.diff(r["m.count"]))
@@ -627,6 +698,38 @@ def test_command_changes_carry_the_cycle():
     assert nd.coverage_columns(["m.v", "d:m.v"], 1) == [True, True, True, True]
     own = N.Node("m", dict(doc, loop_outputs=["m.count"]))
     assert own.coverage_columns(["m.count", "d:m.count"], 1) == [False, False, False, False]
+
+
+def test_cmd_delta_is_the_default_and_can_be_turned_off():
+    """The counter changes are on by default since 2026-10-28; --no-cmd-delta turns them off, and
+    --cmd-delta (older command lines) keeps them on."""
+    ap = N.parser()
+    assert ap.parse_args([]).cmd_delta and ap.parse_args(["--cmd-delta"]).cmd_delta
+    assert not ap.parse_args(["--no-cmd-delta"]).cmd_delta
+    with pytest.raises(SystemExit):
+        ap.parse_args(["--cmd-delta", "--no-cmd-delta"])
+    assert N.Node("m", {"feeds": [], "commands": [], "measures": ["m.p"]}).cmd_delta
+
+
+def test_nodes_saved_before_the_default_keep_their_inputs():
+    """A node trained without the counter changes, saved as plain data, loads with the inputs it was
+    trained with and alarms as before, also as a state from before 2026-10-22 (no cmd_delta, delta_in or
+    counter_resets) and before the spike rule (no spike, h_spike)."""
+    import pickle
+    run = _counter_runs(5)
+    doc = {"feeds": ["m.v"], "commands": ["m.count"], "measures": ["m.p"], "asset": "m", "loop_outputs": []}
+    off = N.Node("m", doc, "cusumkv")
+    off.cmd_delta = False
+    off.train([(i, run(1200)) for i in range(3)], [(9, run(1200)), (10, run(1200))])
+    r = run(900)
+    r["m.p"] = r["m.p"] + np.where(np.arange(900) >= 500, 60.0, 0.0)
+    want = off.alarms(r)
+    assert want.any()
+    state = off.state()
+    old = {k: v for k, v in state.items() if k not in ("cmd_delta", "delta_in", "counter_resets", "spike", "h_spike")}
+    for s in (state, old):
+        nd = N.Node.from_state(pickle.loads(pickle.dumps(s)))
+        assert nd.matrices(r)[0].shape[1] == 2 and np.array_equal(nd.alarms(r), want)
 
 
 def test_counter_reset_enters_as_the_new_value():
@@ -653,3 +756,90 @@ def test_is_counter():
     assert not N.is_counter([np.tile([0.0, 0.0, 1.0, 1.0], 500)])      # a valve that opens and closes
     assert not N.is_counter([np.r_[np.full(500, 250.0), np.full(500, 300.0), np.full(500, 0.0)]])  # a setpoint
     assert not N.is_counter([np.linspace(0.0, 10.0, 100)])               # not whole numbers
+
+
+def _swing_runs(seed=41):
+    """A node y = 2 u + noise. Its calibration days carry a slow swing that the model cannot explain, so
+    the CUSUM limit is the sum of a swing (hundreds), while one sample's |z| stays a few units. A scored
+    run without the swing has no CUSUM alarm of its own. out_at: the input leaves its training range for
+    10 samples there (u = 8, y = 16). Every run starts at u = 0, so the slow filters, which start at the
+    first sample, stay in the range of the fit days."""
+    rng = np.random.default_rng(seed)
+
+    def run(n, swing=0.6, out_at=None):
+        u = rng.normal(size=n)
+        u[0] = 0.0
+        y = (2.0 * u + swing * np.sin(2.0 * np.pi * np.arange(n) / 700.0 + rng.uniform(0.0, 6.3))
+             + 0.1 * rng.standard_t(4, size=n))
+        if out_at is not None:
+            u[out_at:out_at + 10] = 8.0
+            y[out_at:out_at + 10] = 16.0
+        return N.Run({"a.u": u, "a.y": y}, lead=60)
+    return run
+
+
+SPIKE_DOC = {"feeds": ["a.u"], "commands": [], "measures": ["a.y"], "asset": "a", "loop_outputs": []}
+
+
+@pytest.fixture(scope="module")
+def swing_node():
+    run = _swing_runs()
+    fit, cal = [(i, run(1500)) for i in range(3)], [(9 + i, run(1500)) for i in range(3)]
+    return N.Node("a", SPIKE_DOC, "cusumk").train(fit, cal), cal, run
+
+
+def test_spike_rule_sees_one_far_sample(swing_node):
+    """One far sample (z about 30) alarms with the spike rule and not without it: the CUSUM limit of the
+    calibration days (their slow swing) is far above one sample. The spike limit comes from the same days
+    by the rule of the CUSUM limit, on the samples the rule judges. Its change point is its own sample, it
+    reads z before the clip, and a node saved before the rule (no `spike`) keeps its alarms."""
+    nd, cal, run = swing_node
+    zs = [nd.z(r, clip=False) for _, r in cal]
+    assert nd.h_spike == N.cusum_limit([N.spike_stat(z)[N.spike_judged(c)].max() for z, c in zs], None, N.SPIKE_H_MIN)
+    r = run(1500, swing=0.0)
+    i = 800 - r.lead
+    r["a.y"][800] += 30.0 * nd.sd_all[0]
+    assert nd.z(r)[0][i, 0] > 25.0 and nd.h_spike < 25.0 < 30.0 < nd.h
+    try:
+        assert not nd.alarms(r).any()
+        nd.spike = True
+        al = nd.alarms(r)
+        assert np.flatnonzero(al).tolist() == [i] and N.change_point(nd._stats, i) == i
+        assert N.crossings(nd._stats, 0) == [(i, i)]
+        back = N.Node.from_state(nd.state())
+        assert np.array_equal(back.alarms(r), al)
+        nd.clip = 4.0                                             # the CUSUM's cap: the spike rule reads z before it
+        assert np.array_equal(nd.alarms(r), al)
+        old = N.Node.__new__(N.Node)
+        old.__dict__.update({k: v for k, v in nd.__dict__.items() if k not in ("spike", "h_spike")})
+        assert not old.alarms(r).any()
+    finally:
+        nd.spike, nd.clip = False, None
+
+
+def test_spike_rule_judges_the_first_sample_outside_the_range(swing_node):
+    """The input leaves its training range for 10 samples. A far sample in the first of them alarms (the
+    event that takes the inputs out of range in its own poll); one inside the excursion does not (the
+    node does not know there), and the CUSUM holds through it."""
+    nd, _, run = swing_node
+    r = run(1500, swing=0.0, out_at=800)
+    for at in (800, 805):
+        r["a.y"][at] += 200.0 * nd.sd_all[0]
+    i = 800 - r.lead
+    _, cov = nd.z(r)
+    assert cov[i - 1] and not cov[i:i + 10].any()
+    assert N.spike_judged(cov)[i] and not N.spike_judged(cov)[i + 1:i + 10].any()
+    try:
+        assert not nd.alarms(r).any()
+        nd.spike = True
+        assert np.flatnonzero(nd.alarms(r)).tolist() == [i]
+    finally:
+        nd.spike = False
+
+
+def test_spike_statistic_and_judged_samples():
+    z = np.array([[1.0, -4.0], [np.nan, 2.0], [np.nan, np.nan], [0.5, 0.2]])
+    assert N.spike_stat(z).tolist() == [4.0, 2.0, 0.0, 0.5]
+    assert N.spike_stat(np.zeros((3, 0))).tolist() == [0.0, 0.0, 0.0]
+    cov = np.array([False, True, False, False, True, True, False])
+    assert N.spike_judged(cov).tolist() == [False, True, True, False, True, True, True]

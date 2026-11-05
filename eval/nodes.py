@@ -17,7 +17,8 @@ and phase input per machine, written by hand). Here nothing is per machine:
     k per output from the slow bias of the calibration days and a limit per node from the same days.
     The options: `gate`, today's engine gate (the 35th percentile of |z| in the last 120 s above
     3.5, so 79 of the 120 samples), as in eval/machines.py; `cusum` (k = 0.5); `both` (the gate or
-    `cusum`).
+    `cusum`). --spike (off by default, 2026-10-28) adds a limit on one sample's |z| per node from the
+    same days, for an event that lasts one poll (SPIKE_H_MIN).
 
 Data: whole-plant runs with the site weather and the material flow (plant/verify_plant.py checks
 that plant). Training runs, tuning runs, validation runs and test runs use separate seed ranges
@@ -84,6 +85,21 @@ VAR_WIN_S = 60.0
 # the variance statistic leaves out this many seconds after a change of the node's PLC state
 # (VISR_VAR_STEADY_S; 0, the default, keeps every sample: a 60 s mask hid the 45 s welds, LOG-118)
 VAR_STEADY_S = float(os.environ.get("VISR_VAR_STEADY_S", "0"))
+# The spike rule (2026-10-28, --spike, off by default). The CUSUM cannot see an event that lasts one poll:
+# its limit is the largest sum of the calibration days, which a slow bias builds over hours, so one
+# sample of z about -598 (a dip of 0.2 s in a Class A minimum, seed 51006) cannot pass a limit of
+# 2,266 (the sums reached 156 and 598 in seeds 51006 and 51005). The spike rule is the Shewhart part of
+# the combined Shewhart-CUSUM scheme (Lucas, 1982): a sample alarms when its largest |z| over the node's
+# outputs passes h_spike, a limit per node from the calibration days by the rule of the CUSUM limit
+# (cusum_limit: the day maxima, by default the largest), never below the Shewhart 3 (Montgomery). It
+# reads z before --clip.
+# Coverage (`spike_judged`): a sample outside the training range counts when the sample before it was
+# covered, the first second outside. An event of one poll that reaches the node's inputs in the same
+# poll takes them out of range in that second, and the coverage rule hid exactly that sample (seed
+# 51006). A node that stays outside keeps its "don't know" after that second, so a long excursion (a
+# hot day, a fault upstream) gives the rule one sample, not hours. The limit is taken over the same
+# samples of the calibration days, so it holds their first seconds outside the range too.
+SPIKE_H_MIN = 3.0
 HIDDEN = tuple(int(x) for x in os.environ.get("VISR_HIDDEN", "32,32").split(","))   # one size for every node
 RULES = ("gate", "cusum", "cusumk", "both", "cusumkv")
 DEFAULT_RULE = "cusumkv"    # since 2026-10-18 (LOG-118; cusumk from LOG-115): it held on the validation split
@@ -209,9 +225,9 @@ def plant_version():
     if os.path.exists(wpath):
         with open(wpath, "rb") as fh:
             h.update(fh.read())
-    for fn in (simulate, new_plant, split_of, split_days, day_of_year):    # the plant a seed gets
+    for fn in (simulate, new_plant, split_of, split_days, day_of_year, fault_plan, fault_step):   # the plant a seed gets
         h.update(inspect.getsource(fn).encode())
-    h.update(repr((DT, SAMPLE_S, WARMUP_S, LEAD_S, SEED_BASE, BLOCK_D, MONTHS)).encode())
+    h.update(repr((DT, SAMPLE_S, WARMUP_S, LEAD_S, SEED_BASE, BLOCK_D, MONTHS, FAULT_TOL_S, FAULT_INFO)).encode())
     _VERSION.append(h.hexdigest()[:16])
     return _VERSION[0]
 
@@ -255,36 +271,89 @@ def new_plant(seed):
                           day_of_year=day_of_year(seed))
 
 
+# The fault clock (2026-10-28). A fault goes on at the start of the first step at or after its onset (at
+# most DT late; the poll is SAMPLE_S). A transient fault (F11, a dip of 0.5 to 250 cycles) clears its
+# duration after it went on. Before, the clearing was tested at the start of a step too, so a fault
+# shorter than DT (the dips of 0.5 and 1 cycle, 10 and 20 ms) went on and off with no step between,
+# unless its onset fell less than its duration before a step: in the last campaign that rule predicted
+# the missing dips in 10 of 10 F11 runs. Now, when the clearing time falls inside a step, the plant
+# steps to it, the fault clears, and the plant steps the rest of DT (a sub-step).
+# The plant takes a short dt (checked 2026-10-28): its integrators scale with dt (the motor speed in
+# adaptive substeps, backward Euler for the heat, exact exponentials for the relays and the tanks), its
+# events and timers count seconds, a cycle event is found as a crossing within the last dt (so two
+# sub-steps count it once), and the compiled kernels (_jit.py) solve the circuit and the network with no
+# dt. Two things change with a sub-step, both inside the rules of the plant: the network solves once
+# more (with the loads of the sub-step before), and a weld cell in a seam draws its current ripple once
+# more, so its noise after the dip is another draw of the same distribution. From the same state, two
+# sub-steps of 0.02 s and 0.08 s against one step of 0.1 s moved the plant's readings by at most 3 %
+# (lmp-1 in a bend: the ram's explicit step) and passed the plant's checks. A clearing time within
+# FAULT_TOL_S of a step clears at that step, so the rounding of the step sum never asks for a sub-step
+# of 1e-12 s, and the plant clock comes back to the time of whole steps after a sub-step.
+FAULT_TOL_S = 1e-6
+FAULT_INFO = ("fid", "severity", "magnitude", "onset_s", "root", "control")    # what a run's info keeps of a fault
+
+
+def fault_plan(fid, severity, onset_s, ends=None):
+    """A planned fault of a run: the magnitude by the range rule of every fault (fault_ranges.py, from the
+    table `ends`; binary faults are on, 1), the duration of a transient fault ("_d", None: it stays) and
+    the plant time of the onset ("_on", onset_s after the warm-up). `fault_step` sets the rest."""
+    mag = 1.0 if fid in FR.BINARY else RANGES.magnitude(fid, severity, ends)
+    return {"fid": fid, "severity": severity, "magnitude": mag, "onset_s": onset_s,
+            "root": FR.FAULTS[fid].node, "control": FR.FAULTS[fid].control, "state": "planned",
+            "on_t": None, "off_t": None, "_on": WARMUP_S + onset_s, "_d": FR.duration_s(fid, mag) or None,
+            "_off": None}
+
+
+def fault_step(p, faults, dt=DT):
+    """One step of a run with faults (`fault_plan` entries): the faults due at the start go on ("on_t"),
+    then the plant steps dt. A transient fault clears at "on_t" plus its duration ("off_t"): at the
+    start of the step when that time is there (within FAULT_TOL_S), else by a sub-step inside it. A fault
+    the operator cleared or cancelled ("state") is left alone."""
+    t0, t_end = p.t, p.t + dt
+    for f in faults:
+        if f["state"] == "planned" and p.t >= f["_on"]:
+            FR.inject(p, f["fid"], f["magnitude"])
+            f["state"], f["on_t"] = "on", p.t
+            f["_off"] = None if f["_d"] is None else p.t + f["_d"]
+    while True:
+        due = [f for f in faults if f["state"] == "on" and f["_off"] is not None]
+        for f in due:
+            if f["_off"] <= p.t + FAULT_TOL_S:
+                FR.clear(p, f["fid"])
+                f["state"], f["off_t"] = "cleared", p.t
+        nxt = min((f["_off"] for f in due if f["state"] == "on"), default=None)
+        if nxt is None or nxt >= t_end - FAULT_TOL_S:
+            break
+        p.step(nxt - p.t)                       # to the clearing time
+    if p.t == t0:
+        p.step(dt)
+    else:
+        p.step(t_end - p.t)                     # the rest of the step
+        p.t = t_end                             # on the clock of whole steps (the sum can differ in the last bit)
+
+
 def simulate(seed, hours, fault=None):
     """The plant part of a run: ({tag: list of exact values}, info), every tag sampled every SAMPLE_S
     after the warm-up. fault: (fid, severity, onset_s after the warm-up) or None. The magnitude comes
-    from the registry's range rule (fault_ranges.py); binary faults are on at the onset."""
+    from the registry's range rule (fault_ranges.py); binary faults are on at the onset. A transient
+    fault acts for its duration (`fault_step`). The range rule runs on a separate plant of the seed: on
+    the plant that runs, it moved the cooling pump's operating point and gave a start transient that the
+    normal run of the seed has not (LOG-125; 2026-10-28)."""
     p = new_plant(seed)
     raw = {}
     every = int(round(SAMPLE_S / DT))
     n = int((hours * 3600.0 + WARMUP_S) / DT)
     info = {"seed": seed}
-    on_at = off_at = None
+    plan = []
     if fault:
         fid, sev, onset = fault
-        mag = 1.0 if fid in FR.BINARY else RANGES.magnitude(fid, sev, RANGES.ends(p))
-        on_at = WARMUP_S + onset
-        d = FR.duration_s(fid, mag)
-        off_at = on_at + d if d else None
-        info.update({"fid": fid, "severity": sev, "magnitude": mag, "onset_s": onset,
-                     "root": FR.FAULTS[fid].node, "control": FR.FAULTS[fid].control})
-    applied = cleared = False
+        plan.append(fault_plan(fid, sev, onset, None if fid in FR.BINARY else RANGES.ends(new_plant(seed))))
+        info.update({k: plan[0][k] for k in FAULT_INFO})
     m = 0                                       # samples taken
     lead = 0                                    # of them before the warm-up ends
     rec_from = WARMUP_S - min(LEAD_S, WARMUP_S)
     for k in range(n):
-        if on_at is not None and not applied and p.t >= on_at:
-            FR.inject(p, fault[0], mag)
-            applied = True
-        if off_at is not None and applied and not cleared and p.t >= off_at:
-            FR.clear(p, fault[0])
-            cleared = True
-        p.step(DT)
+        fault_step(p, plan)
         if p.t >= rec_from and k % every == 0:
             tags = p.tags()
             for t in tags.keys() - raw.keys():  # a tag that appears late: absent before
@@ -300,33 +369,20 @@ def simulate(seed, hours, fault=None):
 def simulate_multi(seed, hours, faults):
     """`simulate` with several faults at once (a fault pair, ideas.md 11.9): faults is a tuple of
     (fid, severity, onset_s after the warm-up). Each fault is injected at its own onset and, for a
-    transient fault, cleared after its duration. info lists every fault; "onset_s" is the first."""
+    transient fault, cleared after its duration (`fault_step`). info lists every fault; "onset_s" is the
+    first. The range rule runs on a separate plant, as in `simulate`."""
     p = new_plant(seed)
     raw = {}
     every = int(round(SAMPLE_S / DT))
     n = int((hours * 3600.0 + WARMUP_S) / DT)
-    ends = RANGES.ends(p)
-    plan = []
-    for fid, sev, onset in faults:
-        mag = 1.0 if fid in FR.BINARY else RANGES.magnitude(fid, sev, ends)
-        d = FR.duration_s(fid, mag)
-        plan.append({"fid": fid, "severity": sev, "magnitude": mag, "onset_s": onset,
-                     "root": FR.FAULTS[fid].node, "control": FR.FAULTS[fid].control,
-                     "_on": WARMUP_S + onset, "_off": WARMUP_S + onset + d if d else None})
+    ends = RANGES.ends(new_plant(seed)) if any(f[0] not in FR.BINARY for f in faults) else None
+    plan = [fault_plan(fid, sev, onset, ends) for fid, sev, onset in faults]
     info = {"seed": seed, "fid": "+".join(f["fid"] for f in plan), "onset_s": min(f["onset_s"] for f in plan),
             "root": None, "control": False}
-    applied, cleared = set(), set()
     m = lead = 0
     rec_from = WARMUP_S - min(LEAD_S, WARMUP_S)
     for k in range(n):
-        for i, f in enumerate(plan):
-            if i not in applied and p.t >= f["_on"]:
-                FR.inject(p, f["fid"], f["magnitude"])
-                applied.add(i)
-            if f["_off"] is not None and i in applied and i not in cleared and p.t >= f["_off"]:
-                FR.clear(p, f["fid"])
-                cleared.add(i)
-        p.step(DT)
+        fault_step(p, plan)
         if p.t >= rec_from and k % every == 0:
             tags = p.tags()
             for t in tags.keys() - raw.keys():
@@ -335,7 +391,7 @@ def simulate_multi(seed, hours, faults):
                 col.append(tags.get(t))
             m += 1
             lead += p.t < WARMUP_S
-    info["faults"] = [{k: v for k, v in f.items() if not k.startswith("_")} for f in plan]
+    info["faults"] = [{k: f[k] for k in FAULT_INFO} for f in plan]
     info["lead"] = lead
     return raw, info
 
@@ -591,9 +647,11 @@ class Node:
         self.sd = {}
         self.sd_all = None
         self.state_cmd = None
-        self.cmd_delta = False          # numeric commands also enter as their change since the last sample
+        self.cmd_delta = True           # a PLC counter command also enters as its change (the default since 2026-10-28)
         self.delta_in = []
         self.counter_resets = True      # a counter that steps down was reset: its change is the new value
+        self.spike = False              # the spike rule (--spike): one sample past h_spike alarms
+        self.h_spike = None             # its limit, from the calibration days (set for every rule)
 
     def design(self, runs):
         """Input names from the documents: numeric feeds and commands as they are, categorical
@@ -603,7 +661,8 @@ class Node:
         longer) do not resolve (2026-10-22). A counter is found in the training runs (`is_counter`); an
         on/off command or a setpoint is not one (E1, LOG-128: their changes raised the limits). A step
         down is a reset (a new electrode): the change is then the new value, as a counter rate takes it,
-        not a drop of about 1,368 in one sample (LOG-128)."""
+        not a drop of about 1,368 in one sample (LOG-128). cmd_delta is on by default since 2026-10-28
+        (--no-cmd-delta); a trained node keeps the inputs it was trained with (`delta_in`)."""
         self.num_in = []
         for t in self.doc["feeds"] + self.doc["commands"]:
             if any(is_text(r[t]) for _, r in runs):
@@ -614,7 +673,7 @@ class Node:
             else:
                 self.num_in.append(t)
         self.delta_in = ([t for t in self.doc["commands"] if t in self.num_in and is_counter([r[t] for _, r in runs])]
-                         if self.cmd_delta else [])
+                         if getattr(self, "cmd_delta", False) else [])
         names = (list(self.num_in) + [f"{t}={c}" for t, cs in self.cats.items() for c in cs]
                  + [f"d:{t}" for t in self.delta_in])
         # a categorical output (a controller's state): one output per category, 1 where it holds
@@ -701,9 +760,13 @@ class Node:
         self.r2 = [float(1.0 - res[:, j].var() / max(ys[:, j].var(), 1e-12)) for j in range(ys.shape[1])]
         if not np.all(np.isfinite(self.sd_all)):
             raise ValueError(f"{self.name}: no finite residual spread from the calibration days")
+        zr = [self.z(r, clip=False) for _, r in calib]
+        # the spike limit from the same days: the largest |z| of each day on the samples the rule judges
+        self.h_spike = cusum_limit([spike_stat(z)[spike_judged(cv)].max(initial=0.0) for z, cv in zr], self.alpha,
+                                   SPIKE_H_MIN, method=self.limit)
         if self.rule != "gate":
             # k and the limit from the same calibration days, with the spreads just set
-            zs = [self.z(r) for _, r in calib]
+            zs = [(self._clip(z), cv) for z, cv in zr]
             self.k = slow_bias_k(zs) if self.rule in ("cusumk", "cusumkv") else CUSUM_K
             self.h = cusum_limit([cusum(z, cv, self.k).max(initial=0.0) for z, cv in zs], self.alpha,
                                  method=self.limit)
@@ -790,21 +853,24 @@ class Node:
         nd.model.__dict__.update(s["model"])
         return nd
 
-    def z(self, r):
+    def z(self, r, clip=True):
         """The standardized residuals of a run after its lead (T x outputs) and the covered mask (T),
-        capped at +-clip when the node has a clip (the CUSUM rules only; the gate keeps them)."""
+        capped at +-clip when the node has a clip (the CUSUM rules only; the gate keeps them) and `clip`."""
         res, cov, _, b = self._residuals(r)
         self._bins = b                  # the PLC state per sample, for the variance statistic
         sd = np.stack([self.sd.get(int(g), self.sd_all) for g in b])
         z = res / sd
-        if self.clip and self.rule != "gate":
-            z = np.clip(z, -self.clip, self.clip)
-        return z, cov
+        return (self._clip(z) if clip else z), cov
+
+    def _clip(self, z):
+        return np.clip(z, -self.clip, self.clip) if self.clip and self.rule != "gate" else z
 
     def alarms(self, r, with_cover=False):
         """Alarms per sample, by the node's rule. Outside the training range (with a 10 % margin) the
-        node does not know: no alarm there; `with_cover` also returns the covered mask."""
-        z, cov = self.z(r)
+        node does not know: no alarm there; `with_cover` also returns the covered mask. With the spike
+        rule, also one sample whose largest |z| passes h_spike, on the samples it judges (`spike_judged`)."""
+        zr, cov = self.z(r, clip=False)
+        z = self._clip(zr)
         self._stats = []                # the CUSUM statistics and their limits, for change_point
         if self.rule == "gate":
             out = gate(np.abs(z))
@@ -821,6 +887,13 @@ class Node:
         out &= cov
         if self.confirm_s:
             out = confirm(out, int(self.confirm_s / SAMPLE_S))
+        if getattr(self, "spike", False):               # (a node saved before 2026-10-28 has no spike rule)
+            # the statistic joins the stats as a sum that is 0 where it does not alarm, so a spike's change
+            # point is its own sample (change_point, crossings); --confirm does not hold it back
+            s = np.where(spike_judged(cov), spike_stat(zr), 0.0)
+            s = np.where(s > self.h_spike, s, 0.0)
+            self._stats.append((s, self.h_spike))
+            out = out | (s > self.h_spike)
         return (out, cov) if with_cover else out
 
 
@@ -982,6 +1055,23 @@ def slow_bias_k(zs, window_s=CUSUM_BIAS_S, q=CUSUM_BIAS_Q, k_min=CUSUM_K):
     return np.maximum(k, k_min)
 
 
+def spike_stat(z):
+    """The spike statistic: the largest |z| over the outputs per sample (T); an output with no finite z
+    adds nothing."""
+    a = np.abs(np.asarray(z, float))
+    a = a.reshape(len(a), -1) if a.ndim != 2 else a
+    return np.where(np.isfinite(a), a, 0.0).max(axis=1, initial=0.0)
+
+
+def spike_judged(cov):
+    """The samples the spike rule judges: the covered ones, and the first sample outside the training
+    range after a covered one (the first scored sample counts only when covered)."""
+    cov = np.asarray(cov, bool)
+    prev = np.zeros_like(cov)
+    prev[1:] = cov[:-1]
+    return cov | prev
+
+
 def cusum_alarm(s, h):
     """The alarm per sample: on when the statistic passes h, off again when it falls back to 0."""
     idx = np.arange(len(s))
@@ -1038,17 +1128,19 @@ def first_alarm(alarm, start):
 
 
 def node_job(name, doc, fit, calib, scored, rule=DEFAULT_RULE, alpha=None, limit="conformal",
-             onsets=None, clip=None, confirm_s=0.0, keep=False, cmd_delta=False):
+             onsets=None, clip=None, confirm_s=0.0, keep=False, cmd_delta=True, spike=False):
     """One node in a worker process: train it, then its alarms and coverage on every scored run
     ({key: view path} -> {key: (alarm, covered)}), and what the report needs of the model. fit and
     calib: [(seed, view path)]. The node loads only its own tags, and a scored run only while it
     scores that run. onsets {key: sample}: for a fault run, the change point of the node's first
-    alarm after the onset ("cp"). keep: also return the trained node as plain data ("state")."""
+    alarm after the onset ("cp"). keep: also return the trained node as plain data ("state").
+    spike: the spike rule on (Node.alarms)."""
     t1 = time.time()
     tags = doc["feeds"] + doc["commands"] + doc["measures"]
     nd = Node(name, doc, rule, alpha, limit, clip)
     nd.confirm_s = confirm_s
     nd.cmd_delta = cmd_delta
+    nd.spike = spike
     nd = nd.train([(sd, load_view(p, tags)) for sd, p in fit],
                                      [(sd, load_view(p, tags)) for sd, p in calib])
     alarms, cps, events = {}, {}, {}
@@ -1062,6 +1154,7 @@ def node_job(name, doc, fit, calib, scored, rule=DEFAULT_RULE, alpha=None, limit
                 events[k] = [(t, c) for t, c in crossings(nd._stats, onsets[k]) if cov[t]]
     return {"inputs": nd.model.inputs, "outputs": nd.model.outputs, "weights": nd.model.n_weights(),
             "r2": nd.r2, "calib_covered": nd.calib_covered, "h": nd.h, "hv": getattr(nd, "hv", None),
+            "h_spike": nd.h_spike,
             "k": None if nd.k is None else np.atleast_1d(nd.k).astype(float).tolist(),
             "alarms": alarms, "cp": cps, "events": events, "wall_s": time.time() - t1,
             "state": nd.state() if keep else None}
@@ -1221,7 +1314,8 @@ def score_fault(al, info, asset=None, cps=None, reach=None):
     return rec
 
 
-def main(argv=None):
+def parser():
+    """The switches of a campaign (eval/README.md has the table)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hours", type=float, default=6.0)
     ap.add_argument("--train", type=int, default=DEFAULT_TRAIN,
@@ -1251,8 +1345,18 @@ def main(argv=None):
                     help="an alarm counts once it has lasted this many seconds (default 0: at once)")
     ap.add_argument("--no-feedback-rule", action="store_true",
                     help="count feedback inputs for coverage, as before LOG-118 (feedback_inputs)")
-    ap.add_argument("--cmd-delta", action="store_true",
-                    help="each numeric PLC command also enters as its change since the last sample (Node.design)")
+    # the counter changes (LOG-128) are on by default since 2026-10-28; --cmd-delta stays so that older
+    # command lines run
+    cd = ap.add_mutually_exclusive_group()
+    cd.add_argument("--cmd-delta", dest="cmd_delta", action="store_true", default=True,
+                    help="a PLC counter among a node's commands also enters as its change since the last sample, "
+                         "a step down as a reset (Node.design; the default)")
+    cd.add_argument("--no-cmd-delta", dest="cmd_delta", action="store_false",
+                    help="leave the counter changes out, as before 2026-10-28")
+    ap.add_argument("--spike", action="store_true",
+                    help="the spike rule: a sample whose largest |z| passes a limit per node from the calibration "
+                         "days alarms, a sample outside the training range only when it is the first one "
+                         "(Node.alarms; off by default)")
     ap.add_argument("--no-added-loop-inputs", action="store_true",
                     help="leave out the loop outputs that wiring.py adds to a machine's own node")
     ap.add_argument("--root", choices=("cf", "graph"), default=DEFAULT_ROOT,
@@ -1265,6 +1369,11 @@ def main(argv=None):
                          "eval/cf.py, the twin and the counterfactual root")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--out", default=os.path.join(ROOT, "eval", "results"))
+    return ap
+
+
+def main(argv=None):
+    ap = parser()
     a = ap.parse_args(argv)
     splits = [s.strip() for s in a.splits.split(",") if s.strip()]
     fids = [f.strip() for f in a.faults.split(",") if f.strip()]
@@ -1323,7 +1432,7 @@ def main(argv=None):
         futs = {}
         for name, doc in w.items():
             futs[ex.submit(node_job, name, doc, fit, calib, scored, a.rule, a.alpha, a.limit, onsets, a.clip,
-                           a.confirm, a.save_models, a.cmd_delta)] = name
+                           a.confirm, a.save_models, a.cmd_delta, a.spike)] = name
         for f in cf.as_completed(futs):
             fitted[futs[f]] = f.result()
             print(f"trained and scored {futs[f]}: {fitted[futs[f]]['weights']} weights, "
@@ -1333,13 +1442,13 @@ def main(argv=None):
                        "hidden": list(HIDDEN), "factory_seed": FACTORY_SEED, "instruments": INSTRUMENTS,
                        "no_added_loop_inputs": a.no_added_loop_inputs, "alpha": a.alpha, "limit": a.limit, "clip": a.clip,
                        "feedback_rule": not a.no_feedback_rule, "confirm_s": a.confirm, "var_steady_s": VAR_STEADY_S,
-                       "cmd_delta": a.cmd_delta,
+                       "cmd_delta": a.cmd_delta, "spike": a.spike,
                        "root_rule": a.root,
                        "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")},
               "nodes": {}, "faults": {}}
     for name in w:
         fn = fitted[name]
-        row = {k: fn[k] for k in ("inputs", "outputs", "weights", "r2", "calib_covered", "h", "k", "hv")}
+        row = {k: fn[k] for k in ("inputs", "outputs", "weights", "r2", "calib_covered", "h", "k", "hv", "h_spike")}
         for sp in splits:
             eps, covs = [], []
             for sd, _, _ in data.get((sp, "normal"), []):

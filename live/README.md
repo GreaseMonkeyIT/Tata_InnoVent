@@ -57,7 +57,10 @@ so a value goes through unchanged to a Python client.
 
 A fault takes its magnitude from the range rule of every fault (`plant/model/fault_ranges.py`) and its
 duration from the fault registry, as in a harness run. Only the faults of the registry (F1 to F16)
-exist.
+exist. The plant steps its faults with the harness's `fault_step` (`eval/nodes.py`, 2026-10-28): a
+fault goes on at the first step at or after its onset, and a transient fault clears its duration later.
+A dip shorter than a step (F11 level 0, one cycle) clears by a sub-step inside the step, so it acts for
+its 20 ms, and the fault log's `off_t` is that time.
 
 ### The equivalence with the batch run
 
@@ -68,18 +71,22 @@ the documents, the lead and the fault magnitudes.
 | Check | Runs | Result (2026-10-21, laptop) |
 |---|---|---|
 | `live/tests/test_plant_service.py`, 2 min warm-up | no fault, F6, F3, F11, the pair F6 + F13 | equal |
+| `live/tests/test_plant_service.py`, 2 min warm-up (2026-10-28) | F11 level 0, a dip of one cycle cleared by a sub-step | equal |
+| `--check 1`, the full 9 h warm-up, seed 60000 (10,800 samples, 82 tags), 2026-10-28, after the sub-step and the separate range plant | no fault, F11 level 0 at 600.05 s, the pair F6 + F11 level 0 | equal |
 | `--check 1`, the full 9 h warm-up, seed 60000 (10,800 samples) | no fault, F6, the pair F11 + F8 | equal |
 
 The per-sample instrument reader (`Instruments.stream` in `plant/model/instruments.py`) gives the
 readings of `read_column` bit for bit. It shares the instrument rule with `read_column`, and it draws
 each instrument's noise from the same stream in blocks.
 
-One batch detail is copied on purpose. `simulate` applies the range rule to the plant that it runs,
-before the first step, and the rule moves the cooling pump's operating point. This gives a small
-start transient: up to 2.5 kW on the incomer in the first seconds, under 1e-9 kW after 5 min, and at
-most 1e-10 of a value after the 9 h warm-up, far under the instruments' resolution. A fault
-that is planned at the start does the same here, so the run equals the batch run. A fault that the
-operator adds during a run takes the rule from a separate plant and leaves the running plant alone.
+The range rule runs on a separate plant of the seed (`N.new_plant(seed)`), in the batch and here, for
+a fault planned at the start and for a fault that the operator adds during a run (2026-10-28). So the
+running plant is the normal run of its seed until the first onset, value for value
+(`test_planned_faults_leave_the_plant_before_their_onset`). Before, `simulate` applied the rule to the
+plant that it ran, and the rule moved the cooling pump's operating point: a start transient of up to
+2.5 kW on the incomer in the first seconds and at most 1e-10 of a value after the 9 h warm-up
+(LOG-125). The service copied it for a fault planned at the start, to equal the batch run. The copy is
+gone.
 
 ## The streaming engine (`engine.py`)
 
@@ -90,6 +97,13 @@ latches and the change points. After the residual, every step is the batch arith
 order. The residual equals the batch residual to rounding only (the batch filters run as a block scan,
 and the batch model multiplies whole matrices): the largest difference on the V30 runs is 2e-9 of a
 residual spread. The rules `cusum`, `cusumk` and `cusumkv` (the default) stream. The gate rule does not.
+A node trained with the spike rule (`eval/nodes.py --spike`, 2026-10-28) streams it too: the largest |z|
+of the sample before the clip against the node's `h_spike`, on a covered sample or the first sample
+outside the training range, with its change point at its sample. A pack from a campaign without
+`--spike`, or from before the rule, has no spike rule. A node takes its inputs as its campaign trained
+it: with the change of each PLC counter command (`eval/nodes.py --cmd-delta`, the default since
+2026-10-28; the stream takes the change from its own last value, a step down as a reset), or without
+it (a campaign with `--no-cmd-delta`, or a pack from before).
 
 The batch scores a run from the true onset of its fault. The live engine does not know the onset, so
 it works with incidents. Each machine (a machine alarms when one of its nodes does) that starts to
@@ -243,14 +257,18 @@ of the two services.
 python -m pytest live/tests -q
 ```
 
-- `test_plant_service.py`: the equivalence of the plant service above, a fault added during the run
+- `test_plant_service.py`: the equivalence of the plant service above (a dip of one cycle cleared by a
+  sub-step among the faults), faults planned at the start (the plant is the normal run of its seed
+  until the onset), a fault added during the run
   (the plant before the onset stays as it was, clear and cancel work, bad requests fail), the HTTP
   service on a free port at 200 times real time (the served readings equal an offline run), the floor
   recording (the readings stay the same, the appended segments give the whole recording), and the
   refusal of a test-split seed.
 - `test_engine.py`: a trained node streamed against `Node.alarms` (both CUSUM rules, a confirmation
-  time, a gap in a meter, a text command and a text output, and with command changes across a
-  counter reset), with the same
+  time, a gap in a meter, a text command and a text output, with command changes across a
+  counter reset, with the spike rule on a far sample in range, in the first second outside the
+  range and inside the excursion, with a clip and a confirmation time, and a node saved before the
+  counter changes and the spike rule), with the same
   change points; the incidents with scripted alarms (a candidate, a victim, new roots, the closing
   times, the same-root merge, the cycle victim); the kept samples against the run, also past the cap;
   the refusal of the gate rule.

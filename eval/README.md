@@ -150,6 +150,32 @@ work on the standardized residuals z (the residual divided by its spread for the
   asset's own control loops, such as an on/off valve): their residual is a switching error.
 - `both`: the gate or plain CUSUM (the combined Shewhart-CUSUM scheme).
 
+The spike rule (`--spike`, off by default, 2026-10-28), with any rule. The CUSUM cannot see an event
+that lasts one poll: its limit is the largest sum of the calibration days, which a slow bias builds
+over hours. In the last campaign a dip of 0.2 s (F11 level 0.4) showed in incomer-1.v_min_v in one
+poll, with z about -598 (seed 51006), and the node's sums reached 156 (seed 51006, a sample outside the
+training range) and 598 (seed 51005, covered) against its limit of 2,266.
+The spike rule is the Shewhart part of the combined Shewhart-CUSUM scheme (Lucas, 1982): a sample
+alarms when its largest |z| over the node's outputs passes `h_spike`. The limit is per node, from the
+calibration days by the rule of the CUSUM limit (`cusum_limit` on the day maxima of that statistic:
+the largest by default, `--alpha` and `--limit` as for h), never below 3 (the Shewhart limit). It reads
+z before `--clip`, and `--confirm` does not hold it back. An alarm of the rule lasts its sample, and its
+change point is its sample. Nothing in it is set for a node, an output or a fault.
+
+Coverage and the spike rule: a sample outside the training range counts for the rule when the sample
+before it was covered (`spike_judged`: the first second outside). An event of one poll that reaches
+the node's inputs in the same poll takes them out of range in that second, and the coverage rule hid
+exactly that sample (seed 51006). A node that stays outside its range keeps its "don't know" after the
+first second, so a long excursion (a hot day, a fault upstream) gives the rule one sample, not hours.
+The limit is taken over the same samples of the calibration days, so it holds their first seconds
+outside the range too. The cost: a victim whose inputs leave their range in one second can pass the
+limit in that second, by an extrapolation error larger than any of the calibration days. The root
+rules then weigh it as any victim alarm.
+
+To measure it, a campaign with `--spike` against the same campaign without it, on the tuning split,
+then the validation split (`--splits tuning`, `--splits validation`). The report's node rows give
+`h_spike` (set for every campaign, used only with `--spike`), and its `meta` records `spike`.
+
 Limits: each node takes h from its calibration days. The default (`--alpha` not set) is the largest
 calibration-day maximum, so with 96 spread days a node passes it on about 1 normal day in 97. With
 `--alpha`, the split-conformal quantile of the day maxima at that alpha, and with `--limit gumbel` a
@@ -160,6 +186,17 @@ Coverage ("don't know"): a sample counts only when every feature lies inside its
 them out of range: an output of the asset's own control loops (LOG-117), and a feedback input, one
 whose node can be reached from this node's outputs through the documents (`feedback_inputs`,
 LOG-118: a failing cooling pump heats the water the compressor returns to cool-1).
+
+Counter changes (`--cmd-delta`, the default since 2026-10-28). A PLC counter among a node's commands
+(`is_counter` on the training runs: whole numbers that step up, mostly by one) also enters as its change
+since the last sample (`d:<tag>`). A counter that steps by one at a cycle event carries the phase of the
+cycle, which its level and its filters do not resolve. A step down is a reset (a new electrode), and
+its change is then the new value. On the validation split (LOG-128, 30 runs per case) the changes left
+detection the same, raised the root named from 300 to 305 of 390, and raised pierce-1's R2 from 0.17 to
+0.80. The reset rule came after that campaign and is not measured yet. `--no-cmd-delta` turns the
+changes off. A saved node keeps the inputs it was trained with (`delta_in`), so the models of a
+campaign before the change, and a live pack made from them, work as before: a node from before
+2026-10-22 has no change inputs, and one from before the reset rule takes the plain change.
 
 Root naming (`score_fault`): "root first" is the strict count, the first machine to alarm and no
 tie. The engine's rule ("root named", the graph rule, `top1_g120`): of the machines that alarm
@@ -185,6 +222,34 @@ root (not the control cases F14 to F16) is named and has alarmed for its own fau
 after its onset, or, when the other fault already holds the machine in alarm, a single CUSUM sum of
 the machine that crosses its limit with a change that began after the onset (`crossings`).
 
+Fault timing (`fault_step`, 2026-10-28). The plant steps every 0.1 s (`DT`). A fault goes on at the
+start of the first step at or after its onset (at most 0.1 s late, inside one poll). A transient fault
+(F11, a dip of the IEC 61000-4-11 class 3 durations) clears its duration after it went on. When that
+time falls inside a step, the plant steps to it, the fault clears, and the plant steps the rest of the
+0.1 s (a sub-step). Before, the clearing was tested only at the start of a step, so a dip shorter than
+a step (level 0, one cycle, 20 ms) went on and off with no step between, unless its onset fell less
+than 20 ms before a step: in the last campaign that rule predicted the missing dips in 10 of 10 F11
+runs. The other levels last 10, 25 and 250 cycles, whole steps, and their runs are the same as before,
+value for value. `simulate`, `simulate_multi` and the live plant (`live/plant_service.py`) step the
+faults with the same function.
+
+The range rule (`fault_ranges.ends`) runs on a separate plant of the seed (`new_plant(seed)`, since
+2026-10-28), so a fault run is the normal run of its seed until the onset, value for value. Before,
+`simulate` ran it on the plant of the run for every fault that is not binary, and `simulate_multi`
+always. It moved the cooling pump's operating point and gave a start transient that the normal run of
+the same seed has not (at most 1e-10 of a value after the warm-up, LOG-125). The magnitudes are the
+same: the separate plant is the plant of the run before its first step.
+
+The plant takes a short step (checked 2026-10-28). Its integrators scale with the step (the motor speed
+in adaptive substeps, backward Euler for the heat, exact exponentials for the relays), its events and
+timers count seconds, a cycle event (a punch hit, a conveyor move) is found as a crossing in the last
+step, so two sub-steps count it once, and the compiled kernels (`plant/model/_jit.py`) solve the motor
+circuit and the network with no step. From the same state, two sub-steps of 0.02 s and 0.08 s against
+one step of 0.1 s moved the readings by at most 3 % (lmp-1 in a bend, the ram's explicit step) and
+passed the plant's checks. Two things differ after a sub-step, both inside the plant's own rules: the
+network solves once more, and a weld cell in a seam draws its current ripple once more, so its noise
+after the dip is another draw of the same distribution.
+
 LOG-115 and LOG-118 have the scores of the rules.
 
 Switches for experiments (LOG-118).
@@ -197,7 +262,9 @@ Switches for experiments (LOG-118).
 | `--limit` | `conformal` (default), `gumbel` | `gumbel`: the limit from a Gumbel fit to the day maxima |
 | `--clip` | none (default) | robust CUSUM: \|z\| is capped at this value before it enters a sum |
 | `--confirm` | 0 (default) | an alarm counts once it has lasted this many seconds |
-| `--cmd-delta` | off (default) | a PLC counter among a node's commands also enters as its change since the last sample, and a step down counts as a reset (LOG-128) |
+| `--cmd-delta` | on (default since 2026-10-28) | a PLC counter among a node's commands also enters as its change since the last sample, and a step down counts as a reset (LOG-128); the switch stays so that older command lines run |
+| `--no-cmd-delta` | off (default) | leave the counter changes out, as before 2026-10-28 |
+| `--spike` | off (default) | the spike rule: one sample whose largest \|z\| passes a limit per node from the calibration days alarms; outside the training range only the first sample counts (2026-10-28) |
 | `--no-feedback-rule` | off (default) | count feedback inputs for coverage, as before LOG-118 |
 | `--no-added-loop-inputs` | off (default) | leave out the loop outputs that `wiring.py` adds to a machine's own node |
 | `VISR_FACTORY` (environment) | 0 (default) | another factory: other calibration biases of the instruments |
@@ -269,7 +336,8 @@ These changes make an engine iteration faster. They do not change the method.
   seed, the length and the fault. `record()` saves every tag of a run, before the instruments, to
   `eval/cache/<seed>-<key>.npz`. A later campaign loads the run when the key matches. The key holds
   a hash of the files in `plant/model/` (except `wiring.py` and `instruments.py`), the weather file
-  and the source of `simulate()`. A change to the plant makes new keys, so a stale day never loads.
+  and the source of `simulate()` and of the fault timing (`fault_plan`, `fault_step`, since
+  2026-10-28). A change to the plant makes new keys, so a stale day never loads.
   The documents (`wiring.py`) and the instruments are applied at load time, in the same order as
   before, so their noise is the same. A 2.7 h day takes about 2.7 MB. `VISR_CACHE=0` turns the
   cache off and `VISR_CACHE_DIR` moves it. The folder is in `.gitignore` and in `.stignore`, so
