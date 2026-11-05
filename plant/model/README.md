@@ -77,7 +77,9 @@ in the datasheet starting time.
 - No harmonic torques: the torque at 300 rpm is 2.99 TN, the datasheet minimum is 2.1 TN. A start
   under heavy load is a little faster in the model than in a real motor.
 - The slip rise at 90 % voltage (+29 %) is above the IEEE 141 value for standard motors (+22 %).
-- No current sidebands from broken bars, and no supply unbalance yet.
+- No current sidebands from broken bars in the circuit, and no supply unbalance in the motor's own solve.
+  Since 2026-10-28 the waveform bursts carry rotor sidebands at `sideband_db` (`bursts.py`) and the
+  network has a negative sequence for a supply unbalance (`unbalance.py`), both outputs only.
 - The fit takes about 15 s per rating. `fits.json` keeps each fit (tracked in git), so a container
   never refits. Raise `FIT_VERSION` in `motor.py` when the circuit or the fit changes.
 - One step costs about 15 µs. Large steps (0.1 s) split into substeps: implicit on the stable
@@ -706,7 +708,9 @@ transmitter of ±0.075 % of span (Delval PTI40), a magnetic flowmeter of ±0.5 %
 device has a calibration bias inside its class, drawn once per factory (the runs are days of the
 same plant), noise of a fifth of its accuracy and a resolution of 0.01 of the unit (0.1 °C). PLC
 states and commands stay exact. Project choices: the noise share, the resolution, the transmitter
-spans. Not yet in v0: refresh rates, deadbands, quality flags, drift and stuck failures, clocks.
+spans. Not in v0: refresh rates, deadbands, quality flags, drift and stuck failures, clocks. Since
+2026-10-28 they exist, off by default: the front end below (`instruments.FrontEnd`) and the device
+clocks and links (`devices.py`).
 Verification (`test_part_instruments.py`, 10 checks): the accuracy of each class, the bias the same on
 every day of one factory and different between factories, inside the class, noise of a fifth of the
 accuracy, digital values unchanged, a whole column (`read_column`) equal to single readings, and the
@@ -768,3 +772,316 @@ lowest voltage as a measure (`wiring.py`).
 
 Verification (`test_part_class_a.py`): a dip of one cycle between two polls shows in the next poll of
 `v_min_v` and not in `voltage_v`, and `v_min_v` never exceeds `voltage_v`.
+
+## Device time and links (`timing.py`, `devices.py`, 2026-10-28, task 23)
+
+A real plant has no single clock. Each device that stamps data keeps time on its own quartz crystal, a
+sync client pulls it back to the reference, and data and sync travel over links that delay, lose and
+fail. `timing.py` has the models; `devices.py` puts them on the plant's devices. Off by default:
+`UtilitiesPlant(devices=None)` builds nothing, and the plant runs the code it ran before.
+`UtilitiesPlant(devices=DeviceConfig(...))` (or `devices=True`) adds a `DeviceLayer` that steps after
+each plant step. It only reads the plant's tags and draws from its own random streams, so every plant tag
+stays the same, value for value (`test_device_layer_leaves_the_plant_as_it_was`).
+
+| Item | Value | Source |
+|---|---|---|
+| Quartz crystal at 25 °C | ±20 ppm, about 1.7 s per day | Silicon Labs, RTC drift management; Schneider Electric FAQ FA12099 (a PLC's quartz) |
+| Crystal over 0 to 70 °C | -101 to +20 ppm (-8.7 to +1.7 s per day); as a parabola about 25 °C, -0.04 ppm/K² | Schneider Electric FAQ FA12099 (-101 ppm at 70 °C less the -20 ppm tolerance, over 45 K squared) |
+| NTP | millisecond range, sub-millisecond on a LAN at best; poll 64 s (minpoll 6) to 1024 s (maxpoll 10) | OMICRON (Baumgartner, Riesch, Rudigier, IMEKO TC4 2014); Wikipedia "Network Time Protocol" (RFC 5905); ntp.conf defaults quoted by Red Hat |
+| PTP, power profile IEEE C37.238 | 1 µs across up to 16 switches; sync, announce and peer delay once a second | Trystar / Cyber Sciences PTP presentation; Nokia documentation of C37.238-2017; research check of 2026-10-15 (under 100 µs with hardware stamps) |
+| IRIG-B | many devices reach 1 ms | OMICRON paper on IEEE 1588 (research check of 2026-10-15) |
+| SER | 1 ms resolution; PTP or IRIG-B sync | Cyber Sciences CyTime brochure and press release PR-SER-09 (Trystar) |
+| Modbus RTU | 11 bits per character; 3.5 characters between frames: 2.0 ms at 19,200 baud | Modbus over Serial Line v1.02, as summarized by Industrial Monitor Direct |
+| PROFINET RT | send clock 1 ms × a reduction ratio; a drive recommended at 4 ms | ABB PLC help (PROFINET IO device); Nanotec PROFINET drive manual |
+| OPC UA subscription | publishing 1000 ms, sampling 500 ms (half of it), deadband none, percent or absolute, keep-alive after 5 intervals | Kepware OPC UA Client driver help (PTC) |
+| Historian | on change past a deadband, with a maximum time between records | Ignition tag history documentation (Inductive Automation) |
+| PLC scan | 8 to 12 ms for a modest program; a scan of 7 ms grew to 12 to 18 ms under online polling | research check of 2026-10-15; Industrial Monitor Direct (a secondary source) |
+| PLC watchdog | maximum cycle time 150 ms, the CPU stops past it | the S7-1500 default as Industrial Monitor Direct gives it (secondary; to confirm in the Siemens manual) |
+| Class A analyzer | basic interval of 10 cycles (200 ms at 50 Hz), aligned to the time reference | IEC 61000-4-30 |
+
+Project choices: the link delays, jitters and losses of `timing.LINKS` (a meter answers in 20 ms; the
+plant Ethernet 0.5 ms and 0.1 ms of jitter; no loss unless set), the meters' register refresh of 1 s
+(the research check calls it a project choice), the device temperatures (the shop air for the PLCs
+and meters in the bays, 25 °C in the air-conditioned electrical and control rooms), a hand-set start
+offset of up to ±1 s for a clock with no sync, a sync's residual as a normal draw, the uniform scan
+time, the spike rate.
+
+The device rule (`devices.device_of`, one rule for every tag): `incomer-1.*` is read by the Class A
+analyzer (`incomer-1-pqa`: Ethernet, PTP, stamped on its own clock at its last 200 ms interval); an
+asset's current, voltage, power, kVAr and power factor by its feeder meter (`<asset>-pmd`: Modbus RTU,
+no sync, stamped by the SCADA at the poll); every other tag by the asset's PLC (`<asset>-plc`: Ethernet,
+NTP, stamped by the SCADA at the poll, its image written by its scans). The SER (`ser-1`, PTP) logs every
+change of the documents' state commands to 1 ms on its own clock; it keeps its log through an outage. The
+SCADA (NTP) polls every device every second and keeps, per tag, the value, its stamp and a quality:
+`good`, `bad` (no answer: the last good value held), or `uncertain` (a PLC whose watchdog stopped it).
+
+`DeviceConfig` switches each part: `clocks` (off: every device on true time), `links` (off: instant and
+lossless), `scan` (off: a PLC answers with the plant's value of the last step); `outages` by device or by
+link kind (`{"ethernet": [(300, 360)]}` stops the PLCs, the analyzer, the SER's sync and the SCADA's sync,
+while the meters on RS-485 keep answering), `spike_p` for scans under communication load.
+
+The plant steps every 0.1 s, so the layer sees it at the end of each step: a scan or a meter refresh
+between two steps reads the state of the step before, and the SER stamps a change at the step in which
+the plant made it (the plant's own resolution).
+
+The PLC scan. Today every PLC function of the plant (the compressor's load and unload, the cooler valves,
+the tower fans, the washer heater, the burners, the export limiter) runs inside its machine model, once
+per plant step of 0.1 s. A modelled scan of 8 to 12 ms cannot run that logic without taking it out of the
+machine models into the separate PLC layer (`plc/`, `vplc/`, outside `plant/`). So the scan stops at a
+model with tests: `timing.ScanCycle` reads its inputs once at the start of each scan (a pulse shorter
+than a scan can fall between two reads), writes its outputs at the end (an output follows an input
+within two scans), grows under communication load and stops the CPU past its watchdog. In the device
+layer it sets when each PLC's image was written and gives the readings of a stopped CPU quality
+`uncertain`.
+
+The tc netem setup of the forge containers (the links of the real network) comes later; it is not built
+here.
+
+Verification (`test_part_timing.py`, 10 checks): 20 ppm is 1.728 s a day; 200 crystals stay inside -101
+to +20 ppm from 0 to 70 °C, a crystal at 70 °C drifts 7 s a day from the curve alone; NTP holds a clock
+inside 6 ms, PTP inside 30 µs, IRIG-B inside 5 ms, with no sync it drifts 0.72 s in 10 h, and an outage of
+its link lets it drift until the link is back; the Modbus wire time and gap, the jitter's mean, the loss
+share, nothing through an outage; the scan time, the input image read once per scan, an output within two
+scans, the spikes and the watchdog stop; on the plant, every tag the same with the layer on, the stamps,
+the qualities through an Ethernet outage, and the SER log; with clocks and links off, every stamp is the
+true poll time.
+
+Equivalence (2026-10-28): `plant/equivalence.py` against the `overhaul` branch, the layer off, 1 h after a
+30 min warm-up, seeds 40000 and 60001, a normal day and F9, F1 and F11: 658,800 values per case, all
+equal at zero tolerance.
+
+### Cross-check of the motor with OpenModelica (`plant/crosscheck/`)
+
+The reference is the induction machine of the Modelica Standard Library 4.0.0
+(`Modelica.Electrical.Machines.BasicMachines.InductionMachines.IM_SquirrelCage`): a dynamic space-phasor
+model with the electrical transients. The library machine has one cage, motor.py two in parallel. Two
+library cage components on the same rotor space phasor are that circuit (their currents add at the same
+rotor voltage), so `IM_DoubleCage` extends the library machine with a second cage. Known differences:
+the library has no leakage saturation (the check sets motor.py's `sat`, which acts above 1.5 × rated
+current, to 0) and puts its core-loss conductance before the stator leakage, motor.py after it.
+
+`motor_om.py` writes the model (`VisrMotorCheck.mo`, generated for the ABB M3BP 180MLB 4, 22 kW, per
+phase of a delta connection) and an OpenModelica script: the steady state at 15 slips from standstill to
+a quarter of the rated slip, with and without the losses (line current, P, Q, and the air-gap or shaft
+torque; tolerance 0.5 % without the losses, 2 % with them), and a direct-on-line start against the rated
+torque of a quadratic load (the time to 90 % of the rated speed within 10 %, the final speed within
+0.5 %).
+
+Status (2026-10-28): OpenModelica could not be installed in the cloud session. Its hosts are not on the
+allowed list: `build.openmodelica.org` (the apt repository) and `libraries.openmodelica.org` (the
+package index that installs the Modelica Standard Library). No Modelica compiler has checked the
+generated model yet. With those hosts allowed, or on a machine with OpenModelica:
+
+    python plant/crosscheck/motor_om.py --out /tmp/om          # writes, runs omc, compares; exit 0 on PASS
+
+Without omc the script writes the model, the script and motor.py's reference values and exits with code
+2. `test_crosscheck_om.py` checks the parameter mapping, the reference's rated point (41.5 A, 141.8 N m
+at the rated slip) and that the committed model is the generated one; it runs the comparison where omc is
+installed.
+
+## The instrument layer finished (task 24, 2026-10-28)
+
+The true status before this task, from the code:
+
+| Item | Status before | Now |
+|---|---|---|
+| Three-phase phasors | missing: power.py carries one phase-to-neutral phasor per bus, the positive sequence | `unbalance.py`: the negative sequence, each phase, V2, I2, Z2 (off by default) |
+| Waveform bursts | missing: a motor gives its RMS current, power, power factor and slip | `bursts.py` (off by default) |
+| Per-part records | partial: leak-1 and cold-1 kept (result, verdict) lists in memory without time stamps, tight-1 its final torques, the weld cells nothing per seam; the tags hold the last result | event records with time stamps (off by default) |
+| The rest of each instrument | version 0: bias, noise, resolution and the low end of the range. `sensors.py` (drift, stuck, a sample period) is a part that no plant model uses | `instruments.FrontEnd` (off by default) |
+
+### Three phases (`unbalance.py`)
+
+`UtilitiesPlant(three_phase=True, supply_unbalance=u, supply_unbalance_deg=angle)`. After each load flow
+the negative sequence is solved on the same radial network: a source EMF of u times the positive
+sequence at the grid, the grid, cable and transformer impedances as in the positive sequence (static
+devices), an induction motor as its own circuit at slip 2 - s (the negative-sequence rotor resistance goes
+with 1 / (2 - s), near the locked-rotor value: SEL, as cited in a Control.com thread; US patent
+4,025,834), and every other load as a constant impedance at its present power (project choice; a load
+that feeds power back draws none: hot-1's active front end controls its currents). There is no zero
+sequence: the motors are three-wire, and the Dyn11 transformers do not pass it. Each phase is built
+from the two sequences (Fortescue), and u2 = |V2| / |V1| (EN 50160 and IEC 61000-4-30; EN 50160: 95 % of
+the 10 min values under 2 % on LV and MV, Schneider Electric's PM8000 EN 50160 note).
+
+| Tag | What |
+|---|---|
+| `incomer-1`, `psu-a` to `psu-d`: `va_v`, `vb_v`, `vc_v`, `va_deg`, `vb_deg`, `vc_deg` | each phase to neutral, magnitude and angle |
+| the same buses: `v2_v`, `unbalance_pct` | the negative sequence and u2 |
+| `incomer-1`: `ia_a`, `ib_a`, `ic_a`, `i2_a` | the 11 kV line currents and I2 |
+| `compressor-1`, `press-1`, `press-2`, `lmp-1`: `ia_a`, `ib_a`, `ic_a`, `i2_a`, `z2_ohm`, `z2_deg` | each motor feeder's line currents, I2, and the measured Z2 = V2 / I2 |
+
+The instruments read u2 to ±0.15 points (IEC 61000-4-30 Class A over 0.5 to 5 %, as Schneider
+Electric's ION note on the standard gives it) and the angles to 1 degree (project choice).
+
+A balanced supply gives today's values: V2 = I2 = 0, the phases are the positive sequence turned by 0,
+-120 and +120 degrees, and every existing tag is the same. The negative sequence does not act back on the
+plant (a known limit): the extra losses of I2 do not heat the motors (DOE tip sheet 7: the rise grows by
+2 u2² per cent), and its braking torque is left out. So every existing tag is the same at any unbalance.
+
+Verification (`test_part_instrument_layer.py`): with a balanced supply every existing tag the same,
+equal phases 120 degrees apart, V2 and I2 zero; with 1 % at the source, the 11 kV bus near 1 % and the
+MCC buses lower (the motors draw the negative sequence), compressor-1's current unbalance 6 to 10 times
+the voltage unbalance at its terminals, its Z2 within 30 % of its locked-rotor impedance, V1 and V2 back
+from the phase tags (Fortescue), every existing tag the same.
+
+### Waveform bursts (`bursts.py`)
+
+A burst is 10 s at 10 kHz of the three phase currents and voltages (the research check of 2026-10-15):
+0.1 Hz of resolution, the reciprocal of its length (Reliability Magazine, load effects on ESA/MCSA). The
+plant steps every 0.1 s and a motor's electrical state is quasi-static, so a burst is built on demand
+from the motor's state when it starts: the phase phasors of its current and voltage (with the negative
+sequence when the plant runs three phases) and its slip, plus the rotor sidebands at (1 ∓ 2s) f (Iris
+Power, PCIC 2015) at `InductionMotor.sideband_db` under the fundamental: -60 dB for a healthy cage
+(project choice, under the -54 dB of the healthiest band of the industry guideline as the Fabrico blog
+gives it, a secondary source; the same guideline puts one or two broken bars at -45 to -35 dB), and the
+acquisition noise (1e-4 of the channel's range, project choice). The parameter changes only the burst.
+
+`UtilitiesPlant(bursts={"period_s": 600})` (a timer) or `{"trigger": f}` (on each rise of `f(plant)`)
+records bursts of the steady-load motors; `plant.bursts.get(k)` builds burst k. A burst is valid only if
+the motor's load state held to its end. Steady load: compressor-1 while loaded or unloaded. The cool-1
+pump, the tower fans and the roof fans are power loads without a motor model (`PumpDrive`, `TowerLoads`,
+`RoofExtractors`), so they give no burst until they have one.
+
+Verification: the RMS of each phase equals its line current tag, the sidebands sit at (1 ∓ 2s) f at -60
+dB and at a set -40 dB (to 1 dB), the recorder keeps only bursts whose state held.
+
+### Per-part records
+
+`UtilitiesPlant(records=True)` keeps `plant.part_records`: one record per event, apart from the time
+series, stamped with the plant time of the step in which it ended.
+
+| Kind | Station | Fields |
+|---|---|---|
+| `bolt` | tight-1, tight-2 | spindle, final torque, final angle |
+| `leak` | leak-1 | pressure decay, verdict, fill reached, the part's temperature at the test |
+| `cold` | cold-1 | mean torque, verdict, test speed |
+| `seam` | weld-1, weld-2 | seam, duration, mean current, its ripple (1 sigma), mean voltage, arc energy |
+
+The angle of a torque-plus-angle tightening: a target of 90 degrees (project choice, no engine maker's
+value found), scattered with the tool's capability: Desoutter gives ±5 degrees at a 40 degree target and
+±10 at 180 for its angle-head electric nutrunners (product capability document 6159992450), ±6.8 at 90,
+read as 3 sigma (project choice). It draws from its own stream, so the torques and every other draw stay
+the same. The qa-scanner verdict and any reject path are left out (the operator decides them).
+
+Verification: every existing tag the same with the records on, the bolt torques the station's own, the
+angles about their target with the set scatter, the leak and cold records equal to the stations'
+results, a seam's energy its current times voltage times time.
+
+### The rest of each instrument (`instruments.FrontEnd`)
+
+`front_end(readings, spec)` takes a column of readings (`read_column`) through the rest of an instrument,
+in order: the failures (drift per hour from a time; stuck: the reading freezes; dropout: no reading),
+the damping (first order) and an averaging window, the register refresh (the value held between
+refreshes), the deadband with a maximum time between records, and an OPC UA quality per sample (OPC UA
+Part 8: Good; Uncertain_EngineeringUnitsExceeded over 120 % of the range, IEC 61869-2's limit for a CT;
+Bad_SensorFailure in a dropout). A stuck reading stays Good: the instrument does not know.
+`default_front_end(tag)` gives the defaults of the tag's instrument class:
+
+| Class | Default | Source |
+|---|---|---|
+| temperature transmitter | damping 5 s | Rosemount 644 configuration data sheet |
+| pressure transmitter | damping 0.4 s | Rosemount 3051 configuration data sheet |
+| magnetic flowmeter | damping 2.0 s | Rosemount 8700 configuration data sheet (its example value; project choice) |
+| feeder meter | register refresh 1 s | research check of 2026-10-15 (project choice) |
+| deadband, maximum time between records | none | Kepware OPC UA client (none, percent or absolute); Ignition tag history |
+
+Off by default: `read_column` and `Stream` give the readings of version 0, value for value. The failure
+modes are instrument settings, not plant faults, and are not in the fault registry.
+
+Verification: the damping's step (63 % after one time constant), the averaging, the refresh, the
+deadband and the maximum time between records, drift, stuck and dropout, the qualities, the defaults by
+class, and the accuracy of the new unbalance and angle tags.
+
+Equivalence (2026-10-28, after the four parts): `plant/equivalence.py` against the `overhaul` branch with
+every switch off, 1 h after a 30 min warm-up, seeds 40000 and 60001, a normal day and F9, F1 and F11:
+658,800 values per case, all equal at zero tolerance. With the switches on, the tests above show every
+existing tag the same.
+
+## PLC state tags of pallet-1 and cold-1 (task 25, 2026-10-28)
+
+`wiring.py` said: pallet-1 and cold-1 give no PLC state tag yet, and a model with no input can only
+predict a mean, so they are not nodes. The instrument sheet (ideas.md 17.3) gives them: pallet-1, a pallet
+transfer of the TS 5 class (8 sections of 0.37 kW), with PLC section states and an engine count; cold-1, a
+cold test stand on a non-regenerative drive, with the drive's speed and torque and a result per engine.
+
+| Tag | What |
+|---|---|
+| `pallet-1.state` | the line's PLC state: `move` (a transfer in this step), `idle`, `jam`. The same flag sets the drives' power (0.8 of rated moving, 0.3 idle, 0.9 against a jammed pallet), so the state explains the power |
+| `pallet-1.section_1` to `section_8` | each section: `move` (a pallet travels on it), `hold` (a pallet at its stop gate), `free`, `jam`. Layout (project choice): 1 loading after leak-1, 2 tight-1, 3 tight-2, 4 cold-1, 5 hot-1, 6 unloading, 7 and 8 the return of the empty pallets; the plant flow gives the positions |
+| `pallet-1.engines` | the engines unloaded at the end of the line |
+| `cold-1.state` | `idle`, `rig` (an engine on the stand, being rigged: the flow's handling time), `test` (turned at the test speed) |
+| `cold-1.speed_rpm` | the drive's speed: the test speed while testing, 0 otherwise |
+
+cold-1 already gave the drive torque (`torque_nm`), its power and the result per engine (`last_torque_nm`,
+`last_ok`, `tested`, `rejects`). Both are now nodes of the documents: pallet-1 (`psu-c.voltage_v` in,
+`pallet-1.state` as its PLC input, `pallet-1.power_kw` out) and cold-1 (`psu-c.voltage_v`, `cold-1.state`;
+`cold-1.power_kw`, `cold-1.torque_nm`, `cold-1.speed_rpm` out). The section states do not change the
+power of the model (its drives run together), so they are PLC tags, not node inputs. The instrument ranges
+(project choices where no rating is given): pallet-1 its 8 section drives, 2.96 kW; cold-1 twice its
+reference torque and the power of it.
+
+Consequences for the engine. The documents have two more nodes, so a campaign trains them, and the live
+engine service refuses a plant whose documents differ from the models of its pack: a pack made before
+2026-10-28 needs a new campaign. F16 (a tight engine at cold-1) is a control case of the registry (a
+product fault, no machine root), and cold-1's drive torque now shows it: an alarm of the cold-1 node in an
+F16 run counts as a false alarm in the score.
+
+Every existing tag keeps its values: the new states read flags the models already had (`pallet-1.moving`
+is the flag of the power), and the flow only marks the rigging. Verification (`test_part_plc_states.py`):
+the line state pairs with its power in every sample of an hour; a move shows on its sections and an idle
+line has none moving; a jam holds the line and its sections; the engine count; cold-1's state, speed and
+power together, an engine rigged before it is turned; the two nodes in the documents, their tags in the
+plant, the ranges.
+
+Equivalence (2026-10-28): `plant/equivalence.py --new-tags` against the `overhaul` branch, 1 h after a
+30 min warm-up, seeds 40000 and 60001, a normal day and F9, F1 and F11: 658,800 values per case, all equal
+at zero tolerance; 12 tags only in the new run (pallet-1's state, 8 sections and count, cold-1's state and
+speed). `--new-tags` (2026-10-28) lets a change add tags: every tag of the reference must still be there
+and equal.
+
+## Energy and flow tags (`meters.py`, task 28, 2026-10-28)
+
+The plant gave power per machine and no energy. A real site counts energy: a feeder meter (IEC 61557-12,
+energy class 0.5S of IEC 62053-22) on each outgoing feeder, the incomer's tariff meter, and the utilities'
+flowmeters. `Meters` reads the plant each step and gives new tags only; every existing tag keeps its value.
+
+| Tag | What |
+|---|---|
+| `<load>.energy_kwh` | the energy register of each feeder meter: the load's power as the load flow took it (scaled as a constant impedance under 0.7 pu, nothing in an interruption), integrated each step |
+| `hot-1.energy_export_kwh` | the energy hot-1's dyno fed back |
+| `incomer-1.energy_kwh`, `energy_export_kwh`, `energy_kvarh`, `energy_lead_kvarh`, `energy_kvah` | the tariff meter: active import and export, reactive lagging and leading, apparent. MSEDCL bills HT consumers in kVAh since 1 April 2020 and counts the leading kVArh (MERC order, as summarized by AISSMS IOIT's PQ cell; MSEDCL's kVAh billing presentation) |
+| `feeder-a` to `feeder-d`: `p_kw`, `q_kvar`, `energy_kwh` | each LV cable feeder at its LV main: the MCC's power and the cable loss |
+| `tr-1`, `tr-2`: `load_loss_kw`, `no_load_loss_kw`, `loss_kw` | the transformer losses of the load flow: the series loss and the no-load loss at the primary voltage |
+| `compressor-1.air_m3min`, `compressor-1.header_m3min` | the free air delivered, and the air that leaves the receiver (users, leaks, the safety valve) |
+| `cool-1.<branch>_m3h` | the water through each user branch of cool-1 (compressor-1, machines, press-1, lmp-1) |
+| `gas-1.flow_m3h`, `gas-1.volume_m3` | the site gas meter (`GasSupply.flow_m3h`, not exported before) and its register |
+| `hot-1.fuel_l_h`, `hot-1.fuel_l` | the fuel flow of the engine under test and its register; at rated power the spec sheet's 89.1 l/h |
+
+The registers count from the start of the plant run, warm-up included (project choice). No frame verdict
+and no reject path. The tags are not in the documents (wiring.py), so the engine does not read them.
+The meters cost 10 to 16 % of the plant's step time (an hour of plant in 7.3 s against 6.6 s alone;
+94 s against 81 s for the 8 runs of the equivalence gate).
+
+Equivalence (2026-10-28): `plant/equivalence.py --new-tags` against the `overhaul` branch, 1 h after a
+30 min warm-up, seeds 40000 and 60001, a normal day and F9, F1 and F11: 658,800 values per case, all equal
+at zero tolerance; 83 tags only in the new run (the 12 of task 25 and 71 of the meters).
+
+Verification (`test_part_meters.py`): over 20 min the loads' registers, less hot-1's export, plus the
+network losses equal the incomer's register to 1e-6, the site never exports and the registers only count
+up; each feeder's power is its MCC's power and its cable loss; the no-load loss is the IS 1180 value at
+the primary voltage and the load loss the rated one times the load factor squared; the branches add up to
+the loop flow; the gas and fuel registers grow with their flows; hot-1 at rated power burns 89.1 l/h; no
+meter tag is in the documents.
+
+## What these changes do to the plant output and the cache key (2026-10-28)
+
+The day cache of `eval/nodes.py` keys a run on a hash of every file in `plant/model/` except
+`instruments.py` and `wiring.py`, which it applies at load time (and hashes into the key of the engine
+view). So every task here changes the plant's cache key, and every campaign simulates its days again once.
+
+| Task | Plant output (every tag of a run) | Cache key | Engine view |
+|---|---|---|---|
+| 23, device time and links | the same: the layer is off by default and only reads | changes (timing.py, devices.py, plant.py) | the same values |
+| 24, the instrument layer | the same: every part is off by default | changes (unbalance.py, bursts.py, plant.py, assembly.py, fab_stations.py, motor.py) | new key (instruments.py), the same values |
+| 25, pallet-1 and cold-1 | 12 new tags; the others the same | changes (assembly.py, flow.py, plant.py) | new key (wiring.py): two more nodes and their tags |
+| 28, energy and flows | 71 new tags; the others the same | changes (meters.py, plant.py, assembly.py) | the same: the new tags are not in the documents |

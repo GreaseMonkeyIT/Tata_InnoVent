@@ -22,6 +22,13 @@ import random
 from dataclasses import dataclass
 
 P_ATM_PA = 101325.0
+# The per-part records (2026-10-28, `record`): a tightening's final angle. Torque + angle: a snug torque,
+# then a set angle (90 degrees: project choice, no engine maker's value found). The angle scatters with
+# the tool's capability: Desoutter gives +-5 degrees at a 40 degree target and +-10 at 180 for its
+# angle-head electric nutrunners (product capability document 6159992450), +-6.8 at 90 between them,
+# read as 3 sigma (project choice).
+ANGLE_TARGET_DEG = 90.0
+ANGLE_SIGMA_DEG = (5.0 + (ANGLE_TARGET_DEG - 40.0) / (180.0 - 40.0) * 5.0) / 3.0
 
 
 # ------------------------------------------------------------------------------ pallet conveyor --
@@ -44,6 +51,9 @@ class PalletConveyor:
         # gated (plant flow): a pallet moves when the next station is free (`move()`), the TS 5 is a
         # free-flow (non-synchronous) transfer; ungated: one move per takt
         self.gated, self.move_left = False, 0.0
+        # the PLC's line state (2026-10-28): a transfer in this step, a jam, or idle: the same flag that
+        # sets the drives' power. The plant flow gives the section states (flow.EngineFlow.sections)
+        self.moving = False
 
     @property
     def move_s(self):
@@ -66,6 +76,7 @@ class PalletConveyor:
                     self.moved += 1
         else:
             moving = phase < move_s and not self.jam
+        self.moving = moving
         if self.jam:
             # the drives keep running against the friction clutches (the TS 5 roller clutch)
             self.p_el = 1000.0 * self.r.section_kw * self.r.sections * 0.9
@@ -74,8 +85,13 @@ class PalletConveyor:
         if not self.gated and not self.jam and phase < dt:
             self.moved += 1
 
+    @property
+    def state(self):
+        return "jam" if self.jam else ("move" if self.moving else "idle")
+
     def tags(self):
-        return {"power_kw": self.p_el / 1000.0, "engines_moved": self.moved, "jam": float(self.jam)}
+        return {"power_kw": self.p_el / 1000.0, "engines_moved": self.moved, "jam": float(self.jam),
+                "state": self.state}
 
 
 # ------------------------------------------------------------------------------- tightening --
@@ -96,6 +112,8 @@ class TighteningStation:
         self.name, self.r = name, r
         self.bolts, self.spindles = bolts, spindles
         self.rng = random.Random(f"nut:{name}:{seed}")
+        self.record = None            # per-part records: a function that takes one record (plant.py)
+        self._angle_rng = random.Random(f"angle:{name}:{seed}")    # its own stream: the torques stay the same
         self.socket_wear = 0.0        # fault: widens the scatter (0 .. 1)
         self.t_bolt = 0.0
         self.done = 0
@@ -128,10 +146,13 @@ class TighteningStation:
         self.p_el = self.spindles * (r.peak_w if peak else r.mean_w)
         if self.t_bolt >= r.bolt_s:
             self.t_bolt = 0.0
-            for _ in range(self.spindles):
+            for k in range(self.spindles):
                 sd = r.sigma_frac * (1.0 + 3.0 * self.socket_wear)
                 self.torques.append(r.target_nm * (1.0 + self.rng.gauss(0.0, sd)))
                 self.done += 1
+                if self.record is not None:
+                    self.record({"station": self.name, "kind": "bolt", "spindle": k + 1, "torque_nm": self.torques[-1],
+                                 "angle_deg": ANGLE_TARGET_DEG + self._angle_rng.gauss(0.0, ANGLE_SIGMA_DEG)})
             if self.gated:
                 self.cycles_left -= 1
                 if self.cycles_left == 0:
@@ -265,6 +286,7 @@ class LeakTester:
         self.air_bar = 7.0
         self.results = []             # (decay Pa, passed)
         self.rng = random.Random(f"leak:{name}:{seed}")
+        self.record = None            # per-part records (plant.py)
         self.part_spread = part_spread
         self.part_leak_sccm = 0.0
         self.tested = self.rejects = 0
@@ -287,6 +309,9 @@ class LeakTester:
             self.results.append((float("nan"), False))
             self.rejects += 1
             self.last_decay_pa, self.last_ok = float("nan"), False
+            if self.record is not None:
+                self.record({"station": self.name, "kind": "leak", "decay_pa": float("nan"), "ok": False,
+                             "fill_ok": False, "part_c": t_part_c})
             return float("nan"), False, False
         p_abs = r.p_test_bar * 1e5 + P_ATM_PA
         v = r.volume_l / 1000.0
@@ -305,6 +330,9 @@ class LeakTester:
         self.results.append((decay, ok))
         self.rejects += 0 if ok else 1
         self.last_decay_pa, self.last_ok = decay, ok
+        if self.record is not None:
+            self.record({"station": self.name, "kind": "leak", "decay_pa": decay, "ok": ok, "fill_ok": True,
+                         "part_c": t_part_c})
         return decay, ok, True
 
     def tags(self):
@@ -351,6 +379,7 @@ class ColdTest:
         self.results = []              # (mean torque, passed)
         self._acc = []
         self.rng = random.Random(f"cold:{name}:{seed}")
+        self.record = None             # per-part records (plant.py)
         self.engine_spread = engine_spread
         self.engine_factor = 1.0
         self._testing = False
@@ -358,8 +387,13 @@ class ColdTest:
         self.last_ok = True
         self.rejects = 0
         self.gated, self.test_t = False, -1.0      # gated: a test starts when an engine is loaded
+        # the PLC's state and the drive's speed (2026-10-28): idle, rig (an engine on the stand, being
+        # rigged: the plant flow sets `rigging`) or test (turned at the test speed)
+        self.rigging = False
+        self.state, self.speed_rpm = "idle", 0.0
 
     def begin(self):
+        self.rigging = False
         if self.test_t < 0.0:
             self.test_t = 0.0
 
@@ -390,20 +424,26 @@ class ColdTest:
             w = self.test_rpm * math.pi / 30.0
             self.p_el = self.torque * w / self.eta
             self._acc.append(self.torque)
+            self.state, self.speed_rpm = "test", self.test_rpm
         else:
+            self.state, self.speed_rpm = ("rig" if (self.rigging or not self.gated) else "idle"), 0.0
             self._testing = False
             if self._acc:
                 m = sum(self._acc) / len(self._acc)
                 ok = abs(m / self.reference_nm() - 1.0) <= 0.20
                 self.results.append((m, ok))
                 self.last_torque_nm, self.last_ok = m, ok
+                if self.record is not None:
+                    self.record({"station": self.name, "kind": "cold", "torque_nm": m, "ok": ok,
+                                 "rpm": self.test_rpm})
                 self.rejects += 0 if ok else 1
                 self._acc = []
             self.torque, self.p_el = 0.0, 0.0
 
     def tags(self):
         return {"torque_nm": self.torque, "power_kw": self.p_el / 1000.0, "last_torque_nm": self.last_torque_nm,
-                "last_ok": float(self.last_ok), "tested": len(self.results), "rejects": self.rejects}
+                "last_ok": float(self.last_ok), "tested": len(self.results), "rejects": self.rejects,
+                "state": self.state, "speed_rpm": self.speed_rpm}
 
 
 class HotTest:
@@ -426,6 +466,7 @@ class HotTest:
         # dyno at a site without an export permit).
         self.regen_cap_w = float("inf")
         self.p_resistor = 0.0
+        self.fuel_l_h = 0.0           # the engine's fuel flow (2026-10-28: the site's fuel meter, meters.py)
         self.gated, self.test_t = False, -1.0      # gated: the schedule starts when an engine is rigged
 
     def begin(self):
@@ -474,6 +515,7 @@ class HotTest:
         if running:
             eta = self.efficiency(max(self.load, 0.05))
             fuel = max(self.p_brake, 0.05 * e.rated_kw * 1000.0) / eta
+            self.fuel_l_h = fuel * 3600.0 / (e.lhv_mj_kg * 1e6 * e.fuel_kg_l)
             # coolant share: rated value from the spec sheet, more at part load (Gao 2019: over half of
             # the fuel energy at low load) -> linear in the unloading (project choice for the shape)
             share_r = e.coolant_kw_rated / (e.rated_kw / self.efficiency(1.0))
@@ -482,6 +524,7 @@ class HotTest:
                                  - e.ambient_kw_rated * 1000.0 * max(self.load, 0.1))
         else:
             self.q_coolant = self.q_exhaust = 0.0
+            self.fuel_l_h = 0.0
         # the regenerative dyno feeds the brake power back: a negative electrical load
         regen = self.p_brake * self.regen_eta
         fed = min(regen, max(0.0, self.regen_cap_w))
