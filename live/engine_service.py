@@ -19,6 +19,11 @@ HTTP (JSON unless noted):
                      visr_incidents_open, visr_engine_sample
     GET /healthz     "ok"
 
+A request to the plant service that fails (the service restarts, the network drops) is tried again
+after 1 s, then 2 s, to 30 s at most, and /state shows the error until a request succeeds. The engine
+keeps its state and goes on from the sample it needs next. Only a sample that the plant service no
+longer has stops it.
+
 The counterfactual runs inside the engine's step (tens of seconds on a long run). The engine then
 falls behind the plant and catches up at about 1,000 samples per second. The HTTP answers come from a
 copy of the state, so they never wait for it.
@@ -42,6 +47,7 @@ from live import engine as E                              # noqa: E402
 N = E.N
 PORT = 9111
 ROWS = 3600              # rows per request to the plant service
+RETRY_MIN_S, RETRY_MAX_S = 1.0, 30.0     # the wait after a request that failed: doubled each time, to this limit
 INCIDENT_KEYS = ("id", "t0", "t0_plant", "named", "named_graph", "named_cf", "cf_scores", "hit", "victims",
                  "named_plant", "closed", "closed_plant", "merged_into", "second_of")
 
@@ -90,6 +96,7 @@ class EngineService:
 
     def run(self):
         last_clock = 0.0
+        wait = RETRY_MIN_S
         try:
             while not self.stop.is_set():
                 if time.time() - last_clock > 5.0:           # the plant's clock, for the lag in /state
@@ -98,7 +105,17 @@ class EngineService:
                     except OSError:
                         pass
                     last_clock = time.time()
-                got = _get(f"{self.plant}/samples?from={self.next}&limit={ROWS}")
+                try:
+                    got = _get(f"{self.plant}/samples?from={self.next}&limit={ROWS}")
+                except OSError as e:            # the plant service does not answer: wait and try again
+                    self.error = f"plant service not reachable, trying again in {wait:.0f} s ({type(e).__name__}: {e})"
+                    self._snapshot()
+                    self.stop.wait(wait)
+                    wait = min(2.0 * wait, RETRY_MAX_S)
+                    continue
+                if self.error is not None:
+                    self.error = None
+                wait = RETRY_MIN_S
                 if got["from"] > self.next:
                     raise RuntimeError(f"the plant service no longer has sample {self.next} (it starts at "
                                        f"{got['first']}): the engine fell more than its buffer behind")

@@ -41,6 +41,10 @@ class Overload:
         """A manual reset closes the relay. The thermal memory stays (a bimetal is still warm)."""
         self.latched = False
 
+    def cool(self):
+        """True when the thermal memory is under the trip value: the relay can be reset."""
+        return self.theta < self.trip_theta
+
 
 class Undervoltage:
     def __init__(self, stages=UV_STAGES, reset_frac=UV_RESET_FRAC):

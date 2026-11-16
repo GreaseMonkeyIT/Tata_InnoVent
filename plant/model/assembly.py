@@ -21,6 +21,8 @@ import math
 import random
 from dataclasses import dataclass
 
+from .cycle import periods
+
 P_ATM_PA = 101325.0
 # The per-part records (2026-10-28, `record`): a tightening's final angle. Torque + angle: a snug torque,
 # then a set angle (90 degrees: project choice, no engine maker's value found). The angle scatters with
@@ -51,6 +53,7 @@ class PalletConveyor:
         # gated (plant flow): a pallet moves when the next station is free (`move()`), the TS 5 is a
         # free-flow (non-synchronous) transfer; ungated: one move per takt
         self.gated, self.move_left = False, 0.0
+        self._takts = 0           # whole takts done (ungated: the event counter, cycle.py)
         # the PLC's line state (2026-10-28): a transfer in this step, a jam, or idle: the same flag that
         # sets the drives' power. The plant flow gives the section states (flow.EngineFlow.sections)
         self.moving = False
@@ -82,7 +85,9 @@ class PalletConveyor:
             self.p_el = 1000.0 * self.r.section_kw * self.r.sections * 0.9
         else:
             self.p_el = 1000.0 * self.r.section_kw * self.r.sections * (0.8 if moving else 0.3)
-        if not self.gated and not self.jam and phase < dt:
+        k, before = periods(self.t, self.takt_s), self._takts
+        self._takts = k
+        if not self.gated and not self.jam and k > before:
             self.moved += 1
 
     @property
@@ -193,6 +198,7 @@ class PartsWasher:
         # gated (plant flow): a wash cycle runs when a block is loaded (`begin()`); between blocks the
         # pumps and the dryer stop and the tank holds its temperature
         self.gated, self.cycle_t = False, -1.0
+        self._cycles = 0              # whole cycles done (ungated: the event counter, cycle.py)
 
     def begin(self):
         if self.cycle_t < 0.0:
@@ -222,7 +228,9 @@ class PartsWasher:
         pumps = (r.hp_pump_kw + r.lp_pump_kw) * 1000.0 if spraying else 0.0
         dryer = r.dryer_kw * 1000.0 if not spraying else 0.0
         self.p_el = heater + pumps + dryer
-        if phase < dt:
+        k, before = periods(self.t, r.cycle_s), self._cycles
+        self._cycles = k
+        if k > before:
             self.parts += 1
             # the hot-air dryer brings the part a little under the wash temperature (project choice)
             self.t_part_out = self.t_tank - 15.0
@@ -450,6 +458,9 @@ class HotTest:
     """The fired engine against a regenerative AC dynamometer, through its test schedule."""
 
     SCHEDULE = ((120.0, 0.0), (120.0, 0.25), (120.0, 0.50), (120.0, 0.75), (240.0, 1.0), (120.0, 0.0))
+    # the cell's services (ventilation, fuel and coolant conditioning, controls), always on: project
+    # choice. The export limiter of plant.py reads the same value
+    SERVICES_W = 5000.0
 
     def __init__(self, name, engine, regen_eta=0.90, load_s=300.0):
         self.name, self.e = name, engine
@@ -468,6 +479,7 @@ class HotTest:
         self.p_resistor = 0.0
         self.fuel_l_h = 0.0           # the engine's fuel flow (2026-10-28: the site's fuel meter, meters.py)
         self.gated, self.test_t = False, -1.0      # gated: the schedule starts when an engine is rigged
+        self._tests = 0               # whole schedules done (ungated: the event counter, cycle.py)
 
     def begin(self):
         if self.test_t < 0.0:
@@ -507,7 +519,9 @@ class HotTest:
                     self.load = l
                     break
                 x -= d
-        elif ph < dt and not self.gated:
+        k, before = periods(self.t, total), self._tests
+        self._tests = k
+        if k > before and not self.gated:
             self.engines += 1
         e = self.e
         self.p_brake = self.load * e.rated_kw * 1000.0
@@ -529,7 +543,7 @@ class HotTest:
         regen = self.p_brake * self.regen_eta
         fed = min(regen, max(0.0, self.regen_cap_w))
         self.p_resistor = regen - fed
-        self.p_el = -fed + 5000.0                                     # 5 kW cell services (project)
+        self.p_el = -fed + self.SERVICES_W
 
     def tags(self):
         total = self.load_s + sum(d for d, _ in self.SCHEDULE)

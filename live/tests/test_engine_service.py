@@ -112,3 +112,28 @@ def test_documents_must_match():
         assert nd.doc == DOC
     finally:
         plant.shutdown()
+
+
+def test_a_failed_request_is_tried_again(monkeypatch):
+    """Audit P-6: a request to the plant service that fails does not end the feeder. The service shows
+    the error in /state, waits, tries again, and clears the error when a request succeeds."""
+    svc = S.EngineService(E.Engine({}, {}), "http://127.0.0.1:9")
+    svc.tags = []
+    monkeypatch.setattr(S, "RETRY_MIN_S", 0.01)
+    seen = {"calls": 0, "error_shown": None}
+
+    def fake(url, timeout=30):
+        if "/clock" in url:
+            raise OSError("no clock")
+        seen["calls"] += 1
+        if seen["calls"] <= 2:
+            raise ConnectionRefusedError("refused")
+        seen["error_shown"] = svc.snap["state"]["error"]
+        svc.stop.set()
+        return {"from": 0, "first": 0, "rows": []}
+
+    monkeypatch.setattr(S, "_get", fake)
+    svc.run()
+    assert seen["calls"] == 3
+    assert "not reachable" in seen["error_shown"]
+    assert svc.error is None and svc.snap["state"]["error"] is None

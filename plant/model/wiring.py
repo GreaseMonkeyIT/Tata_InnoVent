@@ -35,8 +35,10 @@ def wiring(p):
     add("compressor-1", ["psu-b.voltage_v"] + water + shop, ["compressor-1.state"],
         ["compressor-1.current_a", "compressor-1.power_kw", "compressor-1.element_c", "compressor-1.water_out_c"])
     if not p.chiller:
-        add("cool-1", ["psu-b.voltage_v", "compressor-1.water_out_c", "compressor-1.power_kw",
-                       "press-1.cooler_valve"] + (["lmp-1.cooler_valve", "hot-1.coolant_kw"] if p.fab or p.asm else [])
+        # each user of the loop is a feed only when the plant has that machine (audit P-1, 2026-11-16)
+        users = ((["press-1.cooler_valve"] if p.press is not None else [])
+                 + (["lmp-1.cooler_valve"] if p.fab else []) + (["hot-1.coolant_kw"] if p.asm else []))
+        add("cool-1", ["psu-b.voltage_v", "compressor-1.water_out_c", "compressor-1.power_kw"] + users
             + outdoor, ["cool-1-tower.fan_on"],
             ["cool-1.supply_c", "cool-1.return_c", "cool-1-tower.basin_c", "cool-1.flow_m3h", "cool-1-tower.hot_c"])
     if p.press is not None:
@@ -143,7 +145,7 @@ def instrument_ranges(p):
             "plasma-1.arc_v": C.XPR300.u_arc,
             "blast-1.power_kw": C.RRB_16_5.turbines * C.RRB_16_5.turbine_kw + 8.0,
             "blast-1.air_m3h": C.RRB_16_5.collector_m3h,
-            "conveyor-1.current_a": C.ROLLER_CONVEYOR.i_rated_a,
+            "conveyor-1.current_a": C.RN132S4_5KW5.i_a,
             "conveyor-1.speed_mps": C.ROLLER_CONVEYOR.v_mps,
             "ced-1.rect_a": 1000.0,                     # rectifier rating (project choice)
             "ced-1.power_kw": C.CED_LINE.volts * 1000.0 / C.CED_LINE.rect_eta / 1000.0

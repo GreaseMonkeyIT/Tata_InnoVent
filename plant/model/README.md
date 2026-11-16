@@ -442,14 +442,39 @@ drive.
 
 ## conveyor-1 (`conveyor.py`)
 
-A powered roller conveyor moving weldments between stations: F = drag + m g mu_r (+ m a on start),
-mu_r 0.015 for steel on steel rollers (Pulseroller guide: 0.01 to 0.02), through an SEW 3-stage gear
-unit (96 %) and an SEW DRN132S4 5.5 kW IE3 motor (efficiency 89.6 / 90.6 / 90.6 % at 100 / 75 / 50 %
-load, SEW addendum 33089094). A jam (F3) holds the load: the motor draws locked-rotor current and its
-class 10 relay trips in seconds; a seized roller raises the drag. Project choices: speed 0.2 m/s,
-acceleration 0.1 m/s², 12 m length, 300 N empty drag, PF 0.80, the efficiency under 50 % load.
-Verification (`test_machine_cnc_conveyor.py`): the power for a 5 t weldment from the formula, the jam
-trip in 2 to 15 s, a seized roller more than 1.5 x the power.
+A powered roller conveyor moving weldments between stations: F = drag + m g mu_r, mu_r 0.015 for
+steel on steel rollers (Pulseroller guide: 0.01 to 0.02), through an SEW 3-stage gear unit (96 %).
+
+Since 2026-11-16 (audit P-13) the drive is the induction motor model of `motor.py`, started direct on
+line. Before that, the conveyor had an efficiency table, and a jam set the current to 7 x rated by a
+formula. That broke the fault rule (a fault never sets an output value). Now a jam (F3) sets the
+motor's `locked` state: the shaft is at rest, the stall current and the winding heat come from the
+motor's circuit, and the class 10 relay trips and opens the contactor. A seized roller raises the
+drag.
+
+| Motor value | Datasheet | Source |
+|---|---|---|
+| Output, speed, current | 5.5 kW, 1475 rpm, 10.5 A at 400 V delta, 50 Hz | Regal Rexnord (Rotor nl) 6RN132S04E30, datasheet V2.07 (2023-01-19), https://media.marathonelectric.com/images/d120001/medias/docus/572/Article_6RN132S04E30U463041_DataPack_9.pdf |
+| Efficiency at 100 / 75 / 50 % load | 89.6 / 89.6 / 88.6 % (IE3) | the same |
+| Power factor at 100 / 75 / 50 % load | 0.84 / 0.80 / 0.71 | the same |
+| Locked rotor | 8.2 x current, 2.8 x torque | the same |
+| Breakdown torque, pull-up torque | 3.9 x, 2.2 x | the same |
+| No-load current, inertia, weight | 4.4 A, 0.046 kg m2, 75 kg | the same |
+
+The earlier text named an SEW DRN132S4 for its efficiency points (SEW addendum 30589460: 89.6 % at
+full load). That addendum does not give the starting data that the motor model needs, so the
+datasheet of a motor of the same size and class replaced it.
+
+The gear unit gives the line speed (0.2 m/s) at the motor's rated speed, so a light load runs a
+little faster (0.203 m/s). The load's mass adds its inertia at the shaft. The motor is a brakemotor:
+when the contactor opens, the brake stops the shaft in less than one step (the stop time is not
+modelled). The inertia of the gear unit and the rollers is not modelled. Project choices: speed
+0.2 m/s, 12 m length, 300 N empty drag.
+
+Verification (`test_machine_cnc_conveyor.py`): the shaft power for a 5 t weldment from the formula and
+the current between the no-load and the rated value, the stall current of a jam equal to the
+datasheet's locked-rotor current and the trip in 2 to 15 s, a seized roller's extra shaft power, and
+the datasheet's part-load points that the fit does not use.
 
 ## press-2 (`mech_press.py`)
 
@@ -624,7 +649,9 @@ The file is not in the repository (`data/` is gitignored). Fetch it into
 curl -o data/weather/nasa_power_jamshedpur_2025_hourly.csv "https://power.larc.nasa.gov/api/temporal/hourly/point?parameters=T2M,RH2M,PS,WS2M&community=RE&longitude=86.18&latitude=22.80&start=20250101&end=20251231&format=CSV&time-standard=LST"
 ```
 
-Without the file, `weather="site"` falls back to the fixed design condition and says so.
+Without the file, `weather="site"` falls back to the fixed design condition and says so. A record
+with a missing value (-999) stops the reader with an error (2026-11-16): a record that is left out
+moves every later hour of the year.
 
 ## Material flow (`flow.py`)
 
@@ -1085,3 +1112,46 @@ view). So every task here changes the plant's cache key, and every campaign simu
 | 24, the instrument layer | the same: every part is off by default | changes (unbalance.py, bursts.py, plant.py, assembly.py, fab_stations.py, motor.py) | new key (instruments.py), the same values |
 | 25, pallet-1 and cold-1 | 12 new tags; the others the same | changes (assembly.py, flow.py, plant.py) | new key (wiring.py): two more nodes and their tags |
 | 28, energy and flows | 71 new tags; the others the same | changes (meters.py, plant.py, assembly.py) | the same: the new tags are not in the documents |
+
+## Changes of 2026-11-16 (the plant fixes of the audit)
+
+These changes are on the branch `audit-fixes`. They change the plant output, so every cached run and
+every score needs a new simulation. `plant/tests/test_audit_fixes.py` has a test for each one.
+
+| Change | Before | Now |
+|---|---|---|
+| The control fault F15 (`plant.py`) | The override skipped the draw of the plate strength, so the plate thickness of press-1 and the blank of press-2 changed too. | The plant always draws, then applies the override. An F15 run is the normal day with one parameter changed. |
+| Cycle events (`cycle.py`, new) | `t % period < dt` on a time that is a sum of steps: pierce-1 lost about 1 hit in 3,000 and moved others by one step. | `periods(t, period)` counts the whole periods with a tolerance of 1e-9 s. An event is a rise of that count. pierce-1 uses it, and the free-running forms of pallet-1, washer-1 and hot-1. |
+| conveyor-1 (`conveyor.py`) | An efficiency table. A jam set the current to 7 x rated by a formula. | The induction motor model with a public datasheet. A jam sets the motor's `locked` state. See the conveyor-1 section. |
+| Latched protection (`resets.py`, new) | A trip, a lockout or a gas fault stayed to the end of the run. | An operator resets it after its cause is gone. See below. |
+| Partial plants (`wiring.py`, `fault_ranges.py`, `plant.py`) | The documents of a plant without lmp-1 or hot-1 named their tags. The range rule failed without press-1. | Each feed of cool-1 depends on its own machine. The range rule gives no range for a machine that is absent. The frame flow without press-1 stops with a clear error. |
+| The range rule (`fault_ranges.py`) | `ends` set the pump wear and the gas supply of the plant it read, and put fixed values back. | `ends` computes on a copy of the pump and of the gas supply. It changes nothing in the plant. |
+| Handling time of press-1 and press-2 (`flow.py`) | Drawn twice per idle phase at a step of 0.1 s, and the count depended on the step. | Drawn once, when the press becomes idle. |
+| Names for numbers | 5,000 W in two files, 180 and 0.5 in the cure oven and the bath. | `HotTest.SERVICES_W`, `CedLine.CURE_METAL_C` (180 C metal, under the 200 C oven air), `CedLine.PUMP_HEAT_SHARE`. The values are the same. |
+| The weather reader (`weather.py`) | Left out a record with a missing value. | Stops with an error. |
+
+### The operator's reset (`resets.py`)
+
+Some protection states stay on until a person resets them. `ResetOperator` has one rule for every one
+of them:
+
+1. The operator can reset only when the cause is gone. Each machine gives that test itself.
+2. From that moment the reset takes a handling time. It is log-normal with a mean of 300 s
+   (`RESET_MEAN_S`) and the coefficient of variation of all manual work (0.3, `flow.py`).
+3. When the cause comes back in that time, the operator waits again.
+
+| Machine | Latched state | The cause is gone when |
+|---|---|---|
+| compressor-1 | tripped (overload relay, element temperature) | the relay is under its trip value and the element is under its trip temperature |
+| press-1, lmp-1 | tripped (oil temperature) | the oil is 5 K under the trip temperature |
+| conveyor-1 | tripped (overload relay) | the jam is gone and the relay is under its trip value. The load goes on to the end of the line |
+| chiller-1 | tripped (overload relay) | the relay is under its trip value |
+| plasma-1 | gas fault | the air is at or above the minimum pressure. The cut that the fault stopped starts again |
+| press-2 | locked (brake monitor) | the brake stops inside the monitor's limit from the rated flywheel speed. A worn brake stays locked |
+| each burner of ced-1 | lockout (low-gas switch) | the header holds the switch pressure with every burner at its rated flow |
+
+A fault that stays on keeps its machine out, as before. The 300 s is a project choice: no time-study
+source was found, and it equals the mean of the longer manual tasks of `flow.py`. The operator has a
+random stream of its own and draws only when a state has latched, so a run with no latched state is
+unchanged. `UtilitiesPlant(operator_resets=False)` keeps every latch to the end of the run. The reset
+adds no tag: the machine's state tag shows it.

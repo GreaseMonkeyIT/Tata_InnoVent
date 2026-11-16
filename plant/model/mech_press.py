@@ -92,6 +92,22 @@ class MechanicalPress:
         self._pending = 0.0            # stroke energy still to take from the flywheel, J
         self.auto = True
 
+    # the operator's reset (resets.py): the lock, the cause and the reset
+    def latched(self):
+        return self.state == self.LOCKED
+
+    def cause_gone(self):
+        """The brake stops inside the monitor's limit from the rated flywheel speed (with no scatter).
+        A single long stop of a good brake passes. A worn brake does not: it needs a repair."""
+        r = self.r
+        w_fw_n = r.flywheel_rpm * math.pi / 30.0
+        t_stop = (self.T_RESPONSE_S + r.j_crank_kgm2 * w_fw_n / self.t_brake_nm) * (1.0 + self.brake_wear)
+        return 1000.0 * t_stop <= r.brake_limit_ms
+
+    def reset_latch(self):
+        if self.state == self.LOCKED:
+            self.state, self.t_state = self.IDLE, 0.0
+
     @property
     def j_reflected(self):
         """Flywheel inertia seen at the motor shaft."""

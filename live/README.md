@@ -277,3 +277,17 @@ python -m pytest live/tests -q
 - `test_score.py`: the live score on hand-made incident rows.
 - `test_engine_service.py`: the engine service against a stand-in plant service (every sample taken,
   the incidents at the batch's alarms, the metrics), and the refusal of other documents.
+
+## Changes of 2026-11-16 (the audit of the overhaul)
+
+- **A missing input.** The streaming node follows the gap rule of the batch (`eval/README.md`): a
+  missing input sample holds the last good value in the filters, the node does not judge the gap and
+  the recovery after it, and then it judges again. `/state` shows such a node with `cover` false.
+- **A limit on the sums.** A node trained or packed with a `cap` holds each CUSUM sum at `cap` x its
+  limit, in the same recursion as the batch. With no cap (the default) nothing changes.
+- **The engine owns its twin.** The counterfactual of an `Engine` uses the engine's own context. Two
+  engines with different models in one process no longer share a twin.
+- **The plant service does not answer.** The engine service tries a failed request again after 1 s,
+  2 s, to 30 s at most. `/state` shows the error until a request succeeds. The engine keeps its state.
+- The Rust engine (`native/`) does not have these changes yet: the gap rule and the cap in `node.rs`,
+  the field `cap` in the pack, and new goldens.

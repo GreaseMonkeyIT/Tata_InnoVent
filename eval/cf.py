@@ -84,11 +84,15 @@ def _init(models_path, twin_path=None):
             _CTX["tnodes"][n] = Node.from_state(dict(s, model=tm[n]) if n in tm else s)
 
 
-def _twin(run):
-    if _CTX["twin"] is None:
+def _twin(run, ctx=None):
+    """The twin of a context: the worker's own (`_CTX`), or the one a caller keeps (`ctx`: nodes, w,
+    tnodes, twin). A caller with its own models passes its own context, so that a twin built from
+    other models is never used (audit E-5)."""
+    ctx = _CTX if ctx is None else ctx
+    if ctx.get("twin") is None:
         numeric = {t for t, v in run.items() if not isinstance(v, Text)}
-        _CTX["twin"] = Twin(_CTX["tnodes"], _CTX["w"], numeric)
-    return _CTX["twin"]
+        ctx["twin"] = Twin(ctx["tnodes"], ctx["w"], numeric)
+    return ctx["twin"]
 
 
 TROUBLE = os.environ.get("VISR_CF_TROUBLE", "all")   # "all" or "numeric" (trouble_mask)
@@ -111,19 +115,20 @@ def truncate(run, end):
     return Run({t: v[:n] for t, v in run.items()}, run.lead)
 
 
-def window_terms(run, t_end, window_s=WINDOW_S, post_s=POST_S, suspects=None):
+def window_terms(run, t_end, window_s=WINDOW_S, post_s=POST_S, suspects=None, ctx=None):
     """The raw terms of one window that ends at sample t_end (after the lead): for every node, the
     squared deviations of the measured values from the free replay (ss0) and of the one-step
     predictions from them (ss1), per counted output; for every suspect machine, per node it
     reaches, ss0 less the squared deviations of its reset replay (d)."""
-    nodes, w = _CTX["nodes"], _CTX["w"]
-    tw = _twin(run)
+    ctx = _CTX if ctx is None else ctx
+    nodes, w = ctx["nodes"], ctx["w"]
+    tw = _twin(run, ctx)
     T = len(next(iter(run.values()))) - run.lead
     start = max(0, int(t_end - window_s / SAMPLE_S))
     end = min(T, int(t_end + post_s / SAMPLE_S))
     rt = truncate(run, end)
     (base, cover), meas = tw.base(rt, with_cover=True), tw.measured(rt)
-    if _CTX["tnodes"] is not nodes:     # the coverage of the step 1 models, as for the alarms
+    if ctx["tnodes"] is not nodes:      # the coverage of the step 1 models, as for the alarms
         cover = {n: nodes[n].predict(rt)[1] for n in w}
     free, conv = tw.replay(rt, start, free=True, base=base, meas=meas)
     masks = {n: trouble_mask(nodes[n]) for n in w}

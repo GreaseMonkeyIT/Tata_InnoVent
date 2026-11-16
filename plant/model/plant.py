@@ -144,7 +144,8 @@ class UtilitiesPlant:
                  cooling="tower", t_wb_c=None, with_fab=True, with_assembly=True,
                  with_building=True, t_day0_h=8.0, seed=0, material_spread=True, tr_fab=None, tr_asm=None,
                  with_apfc=True, weather="fixed", flow=True, day_of_year=None, devices=None,
-                 three_phase=False, supply_unbalance=0.0, supply_unbalance_deg=0.0, records=False, bursts=None):
+                 three_phase=False, supply_unbalance=0.0, supply_unbalance_deg=0.0, records=False, bursts=None,
+                 operator_resets=True):
         mv = Bus("mv-11kv", 11000.0)
         self.grid = Grid("incomer-1", mv, C.GRID_11KV)
         self.net = Network(self.grid)
@@ -231,7 +232,7 @@ class UtilitiesPlant:
                                               heat=lambda t, m: self.lmp.q_water, valve=0.0))
             self.press2 = MechanicalPress("press-2", C.AIDA_NC1_2000, C.YH2_160L_4, seed=seed)
             self.press2.motor.w = self.press2.w_m_n
-            self.conv = Conveyor("conveyor-1", C.ROLLER_CONVEYOR)
+            self.conv = Conveyor("conveyor-1", C.ROLLER_CONVEYOR, C.RN132S4_5KW5)
             # the consumables have run for a while when the plant starts: any age, drawn per seed
             # (its own stream, so the other random draws of the plant stay the same)
             self.plasma = FS.PlasmaCutter("plasma-1", C.XPR300, cut_m_per_plate=12.0, pierces_per_plate=24,
@@ -249,7 +250,7 @@ class UtilitiesPlant:
             self.ced = FL.CedLine("ced-1", C.CED_LINE, self.gas, self.ced_chiller, t_shop=self.t_amb)
             self.rivet = FL.RivetStation("rivet-1", C.RIVET, seed=seed)
             a.loads += [MotorLoad(self.press2.motor), SvaLoad(self.pierce), MotorLoad(self.lmp.motor, count=2),
-                        KwLoad(self.conv, pf=0.80), KwLoad(self.plasma, pf=0.98), KwLoad(self.scanner, pf=0.94),
+                        MotorLoad(self.conv.motor), KwLoad(self.plasma, pf=0.98), KwLoad(self.scanner, pf=0.94),
                         SvaLoad(self.rivet)]
             a.loads += [KwLoad(w, pf=0.99) for w in self.welders]
             b.loads += [KwLoad(self.blast), SvaLoad(self.ced), ChillerLoad(self.ced_chiller)]
@@ -304,6 +305,8 @@ class UtilitiesPlant:
                 raise ValueError("the frame flow needs the bay cranes (with_building=True)")
             for st in (self.plasma, *self.welders, self.blast, self.scanner, *self.cranes):
                 st.gated = True
+            if self.press is None:
+                raise ValueError("the frame flow needs press-1 (with_press=True)")
             self.press.auto = False
             self.press2.auto = False
             self.fflow = FrameFlow(self, self.member, seed=seed)
@@ -321,6 +324,21 @@ class UtilitiesPlant:
                          "F14": self.eflow.H_HOT if self.eflow else None}
         self._mv_v = collections.deque()       # (t, 11 kV bus voltage) of the analyzer's last interval
         self.t = 0.0
+        # the operator who resets a latched protection once its cause is gone (resets.py, 2026-11-16):
+        # one rule for every machine. operator_resets=False keeps every latch to the end of the run
+        self.operator = None
+        if operator_resets:
+            from .resets import Latch, ResetOperator
+            op = self.operator = ResetOperator(seed)
+            machines = [self.comp] + ([self.chiller] if self.chiller else []) + ([self.press] if self.press else [])
+            if self.fab:
+                machines += [self.lmp, self.press2, self.conv, self.plasma]
+                if self.ced_chiller is not self.chiller:
+                    machines.append(self.ced_chiller)
+            for m in machines:
+                op.watch(m)
+            for b in self.gas.burners:
+                op.latches.append(Latch(b.name, lambda b=b: b.locked_out, lambda b=b: self.gas.holds(b), b.reset))
         # three phases (unbalance.py, 2026-10-28): the negative sequence of the network for a supply
         # unbalance, and the phase phasors as tags. Off by default; on, it only reads the network
         self.neg = None
@@ -363,7 +381,10 @@ class UtilitiesPlant:
         if self.press is not None and self.press.bends // 40 != self._batch_p1:
             self._batch_p1 = self.press.bends // 40
             pl = self.press.plate
-            pl.uts_mpa = self._plate_override or self.rng.uniform(470.0, 630.0)
+            # always draw, then apply the override (F15): the fault changes the plate strength and
+            # leaves every later draw of this stream where it is in the normal day
+            uts = self.rng.uniform(470.0, 630.0)
+            pl.uts_mpa = uts if self._plate_override is None else self._plate_override
             pl.t_mm = 8.0 + self.rng.uniform(-0.5, 1.2)
         if self.fab and self.press2.strokes // 200 != self._batch_p2:
             self._batch_p2 = self.press2.strokes // 200
@@ -444,7 +465,7 @@ class UtilitiesPlant:
             m_l = self.b_lmp.q_m3s * 997.0
             self.lmp.step(dt, va.v_ll, self.grid.f_hz, self.loop.t_supply, m_l if self.lmp.valve_open else 0.0)
             self.b_lmp.valve = 1.0 if self.lmp.valve_open else 0.0
-            self.conv.step(dt, va.v_ll)
+            self.conv.step(dt, va.v_ll, self.grid.f_hz)
             if not self.flow and self.t >= self._next_move:      # free-running: a move every 10 min
                 self.conv.send(4000.0)
                 self._next_move += 600.0
@@ -471,10 +492,12 @@ class UtilitiesPlant:
             self.cold.step(dt)
             # export limiter: keep at least EXPORT_MARGIN_W of import at the incomer (last tick's flow)
             others = self.grid.bus.s_down.real - self.hot.p_el
-            self.hot.regen_cap_w = others + 5000.0 - self.EXPORT_MARGIN_W
+            self.hot.regen_cap_w = others + self.hot.SERVICES_W - self.EXPORT_MARGIN_W
             self.hot.step(dt)
         self.loop.step(dt)
         self.meters.flows(self, dt)
+        if self.operator is not None:
+            self.operator.step(dt)
         self.t += dt
         if self.bursts is not None:
             self.bursts.step()

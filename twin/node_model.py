@@ -19,15 +19,20 @@ Coverage: the model keeps the range of every feature in its training data. `cove
 share of samples whose features stay inside that range (with a margin). Outside it the residual
 means "the model does not know", not "fault" (ideas.md 12.7, cold start).
 
+Gaps: a missing input sample holds the last good value in the filters, and the node does not judge the
+samples of the gap and of the recovery after it (`fill_gaps`, `gap_ok`).
+
 Prediction = value, residual = measured - predicted. The model never feeds its own outputs back
 (an output-error structure on the inputs only), so a fault cannot hide in the model's memory of
 the faulty output.
 """
 import json
+import os
 
 import numpy as np
 
 DEFAULT_TAUS = (5.0, 30.0, 120.0, 600.0, 1800.0)
+CONST_SCALE = os.environ.get("VISR_CONST_SCALE", "1") != "0"     # a constant feature gets the scale 1 (fit)
 
 
 class FilterBank:
@@ -92,6 +97,39 @@ def _scan(a, X, y0, B=SCAN_BLOCK):
     return y.reshape(nt, nb * B, n)[:, :T]
 
 
+def fill_gaps(U):
+    """The gap rule for a missing input (2026-11-16, audit E-2). A sample of an input that is not a finite
+    number (a lost poll, an instrument with no reading) takes the last good value of that input, and the
+    values before the first good one take that first value. So the filters keep a finite state: before
+    this rule one missing sample stayed in every filter of the input for the rest of the run, and the
+    node said "do not know" from then on. Returns (the filled inputs, the samples with a missing input);
+    the inputs themselves and None when nothing is missing (no copy, the same numbers)."""
+    U = np.asarray(U, dtype=float)
+    fin = np.isfinite(U)
+    if fin.all():
+        return U, None
+    T = len(U)
+    idx = np.where(fin, np.arange(T)[:, None], -1)
+    last = np.maximum.accumulate(idx, axis=0)                 # the last good sample at or before each one
+    first = np.where(fin.any(axis=0), fin.argmax(axis=0), 0)  # the first good sample of each input
+    src = np.where(last >= 0, last, first[None, :])
+    return np.take_along_axis(U, src, axis=0), ~fin.all(axis=1)
+
+
+def gap_ok(miss, recover):
+    """The samples a node can judge with a missing input in the run: not a sample of a gap, and not the
+    samples after a gap while the filters still hold the value they were given in it. The recovery lasts
+    as long as the gap did, at most `recover` samples (the longest filter time constant: a project
+    choice, the same for every node). miss: a boolean per sample, or None (no gap: all True is not
+    built, the caller skips the mask)."""
+    miss = np.asarray(miss, bool)
+    ok = ~miss
+    edge = np.flatnonzero(np.diff(np.concatenate([[0], miss.astype(np.int8), [0]])))
+    for s, e in zip(edge[::2], edge[1::2]):                   # a gap is the samples s to e - 1
+        ok[e:e + min(e - s, recover)] = False
+    return ok
+
+
 class NodeModel:
     def __init__(self, inputs, outputs, hidden=(32, 32), taus=DEFAULT_TAUS, seed=7):
         self.inputs, self.outputs = list(inputs), list(outputs)
@@ -101,8 +139,15 @@ class NodeModel:
 
     # ------------------------------------------------------------------ features --
     def features(self, U, dt):
+        U = fill_gaps(U)[0]                  # a missing input holds its last good value (the gap rule)
         fb = FilterBank(len(self.inputs), self.taus)
         return np.hstack([U, fb.run(U, dt)])
+
+    def gap_mask(self, U, dt):
+        """True where the gap rule lets the node judge a sample (`gap_ok`), one per row of U; None when
+        no input is missing."""
+        miss = fill_gaps(U)[1]
+        return None if miss is None else gap_ok(miss, int(max(self.taus) / dt))
 
     # --------------------------------------------------------------------- network --
     def _init(self, n_x, n_y):
@@ -149,7 +194,13 @@ class NodeModel:
         the model has not seen)."""
         X = self.features(np.asarray(U, float), dt)
         Y = np.asarray(Y, float)
-        self.norm = {"xm": X.mean(0), "xs": X.std(0) + 1e-9, "ym": Y.mean(0), "ys": Y.std(0) + 1e-9,
+        xm, xsd = X.mean(0), X.std(0)
+        # A feature that is constant in the fit data (a state that the fit days never have) gets the
+        # scale 1 (2026-11-16, audit E-9). With the scale 1e-9 a later value that differs by 1 entered
+        # the network as 1e9, and the rounding noise of the constant column, scaled up, moved its
+        # weights in training. CONST_SCALE = False gives the old scale back (to compare two scores).
+        const = (xsd <= 1e-12 * np.maximum(1.0, np.abs(xm))) if CONST_SCALE else np.zeros(len(xsd), bool)
+        self.norm = {"xm": xm, "xs": np.where(const, 1.0, xsd + 1e-9), "ym": Y.mean(0), "ys": Y.std(0) + 1e-9,
                      "xlo": X.min(0), "xhi": X.max(0)}
         Xn = (X - self.norm["xm"]) / self.norm["xs"]
         Yn = (Y - self.norm["ym"]) / self.norm["ys"]
@@ -204,8 +255,10 @@ class NodeModel:
 
     def covered(self, U, dt, margin=0.10):
         """Per sample: True when every feature lies inside its training range, widened by
-        `margin` of that range on each side."""
-        return self._covered_x(self.features(np.asarray(U, float), dt), margin)
+        `margin` of that range on each side, and the gap rule lets the node judge the sample."""
+        U = np.asarray(U, float)
+        cov, ok = self._covered_x(self.features(U, dt), margin), self.gap_mask(U, dt)
+        return cov if ok is None else cov & ok
 
     def _covered_x(self, X, margin):
         span = self.norm["xhi"] - self.norm["xlo"]
@@ -214,8 +267,10 @@ class NodeModel:
 
     def residuals_covered(self, U, Y, dt, margin=0.10):
         """`residuals` and `covered` from one pass of the features (the same values)."""
-        X = self.features(np.asarray(U, float), dt)
-        return np.asarray(Y, float) - self._predict_x(X), self._covered_x(X, margin)
+        U = np.asarray(U, float)
+        X = self.features(U, dt)
+        cov, ok = self._covered_x(X, margin), self.gap_mask(U, dt)
+        return np.asarray(Y, float) - self._predict_x(X), (cov if ok is None else cov & ok)
 
     # --------------------------------------------------------------------- storage --
     def save(self, path):

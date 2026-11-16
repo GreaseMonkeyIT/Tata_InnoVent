@@ -71,6 +71,66 @@ def test_stream_node_equals_batch(trained, rule, confirm_s):
         nd.confirm_s = 0.0
 
 
+@pytest.mark.parametrize("where", [(900, 40), (0, 25), (58, 10)])
+def test_stream_node_equals_batch_over_an_input_gap(trained, where):
+    """The gap rule (audit E-2, test T-1): with missing samples of an INPUT (a lost poll), in the run,
+    at its start and across the end of the lead, the stream and the batch alarm at the same samples,
+    the node does not judge the gap and its recovery, and it judges again after them (before the rule
+    the filters kept the NaN and the node said "do not know" to the end of the run)."""
+    nodes, run = trained
+    nd = nodes["cusumkv"]
+    r = run(2400, bump=0.4, at=1500)
+    at, n = where
+    u = np.array(r["site.u"], float)
+    u[at:at + n] = np.nan
+    cov0 = nd.alarms(r, with_cover=True)[1]                # the same run with no gap
+    r = N.Run(dict(r, **{"site.u": u}), r.lead)
+    alarm, cov = nd.alarms(r, with_cover=True)
+    sn = E.StreamNode(nd)
+    sn.reset(r.lead)
+    got, cv = [], []
+    for s in E.samples_of(r):
+        a = sn.step(s)
+        if a is not None:
+            got.append(a)
+            cv.append(sn.cover)
+    assert np.array_equal(np.array(got), alarm)
+    assert np.array_equal(np.array(cv), cov)
+    lo, hi = max(0, at - r.lead), max(0, at + 2 * n - r.lead)      # the gap and a recovery of its length
+    assert not cov[lo:hi].any()                            # (all of it in the lead for a gap at the start)
+    assert abs(cov[hi + 60:].mean() - cov0[hi + 60:].mean()) < 0.02     # the node judges again, as with no gap
+    assert alarm[1500 - r.lead:].any()                     # and still finds the bump
+
+
+def test_cap_on_the_sums_ends_the_alarm_after_the_fault_ends(trained):
+    """The limit on the sums (audit E-1, test T-2; off by default). A fault that lasts 5 min and ends:
+    with no limit the sums are so large that the node alarms to the end of the run; with the sums held
+    at 2 x their limit the alarm goes off soon after the fault ends. The stream and the batch agree with
+    the limit on, and the default (no limit) gives the alarms it gave before. (An alarm shows only on
+    the samples the node covers.)"""
+    nodes, run = trained
+    nd = nodes["cusumk"]
+    r = run(2400)
+    y = np.array(r["a.y"], float)
+    y[900:1200] += 3.0                                    # the fault: 300 samples, then healthy again
+    r = N.Run(dict(r, **{"a.y": y, "a.mode": np.where(y > 0.5, "hi", "lo")}), r.lead)
+    end = 1200 - r.lead
+    free, cov = nd.alarms(r, with_cover=True)
+    assert cov[end:].sum() > 300 and free[end:][cov[end:]].all()      # no limit: in alarm to the end of the run
+    nd.cap = 2.0
+    try:
+        capped = nd.alarms(r)
+        assert capped[end - 100:end][cov[end - 100:end]].all()        # the fault alarms as before
+        assert not capped[end + 200:].any()                           # and the alarm ends after the fault
+        sn = E.StreamNode(nd)
+        sn.reset(r.lead)
+        got = [a for a in (sn.step(x) for x in E.samples_of(r)) if a is not None]
+        assert np.array_equal(np.array(got), capped)
+    finally:
+        nd.cap = None
+    assert np.array_equal(nd.alarms(r), free)
+
+
 class _Scripted:
     """A node whose alarm follows a script: on in the given [start, end) samples, after the lead."""
 

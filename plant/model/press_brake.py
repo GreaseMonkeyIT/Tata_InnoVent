@@ -246,6 +246,15 @@ class PressBrake:
             self._go(self.IDLE)
             self.x_mm = 0.0
 
+    # the operator's reset (resets.py): the trip, the cause and the reset
+    def latched(self):
+        return self.phase == self.TRIPPED
+
+    def cause_gone(self):
+        return self.t_oil < self.r.trip_oil_c - 5.0        # the condition of reset_trip
+
+    reset_latch = reset_trip
+
     def tags(self):
         return {"current_a": self.motor.amps * self.n_motors, "power_kw": self.n_motors * self.motor.p_in / 1000.0,
                 "pressure_bar": self.p_bar, "oil_c": self.t_oil, "ram_mm": self.x_mm,

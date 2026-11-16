@@ -161,3 +161,39 @@ def test_cp2_press_short_form():
     assert z_f1 > 3.0
     assert d_f2 > d0 + 0.25            # about 1.7 x the normal spread (0.15 s) after 30 min
     assert abs(z_f15) < 1.5 and abs(d_f15 - d0) < 0.2
+
+
+def test_gap_rule_holds_the_last_good_value_and_masks_the_recovery():
+    """The gap rule (audit E-2): a missing input sample takes the last good value (the first good one
+    before any), nothing changes without a gap, and the node judges again after a recovery as long as
+    the gap, at most the limit."""
+    from twin.node_model import fill_gaps, gap_ok
+    U = np.array([[np.nan, 1.0], [2.0, 1.5], [np.nan, 2.0], [np.nan, np.nan], [5.0, 3.0], [6.0, 3.5]])
+    F, miss = fill_gaps(U)
+    assert np.array_equal(F, [[2.0, 1.0], [2.0, 1.5], [2.0, 2.0], [2.0, 2.0], [5.0, 3.0], [6.0, 3.5]])
+    assert miss.tolist() == [True, False, True, True, False, False]
+    clean = np.arange(6.0).reshape(3, 2)
+    got, none = fill_gaps(clean)
+    assert got is clean and none is None
+    m = np.zeros(40, bool)
+    m[5:8] = True                       # a gap of 3 samples: 3 more are not judged
+    m[20:30] = True                     # a gap of 10 samples: the limit of 4 holds
+    ok = gap_ok(m, 4)
+    assert not ok[5:11].any() and ok[11:20].all() and not ok[20:34].any() and ok[34:].all() and ok[:5].all()
+
+
+def test_one_missing_input_sample_does_not_blind_the_model():
+    """Before the gap rule one NaN input stayed in every filter of that input to the end of the run."""
+    rng = np.random.default_rng(1)
+    U = rng.normal(size=(3000, 2))
+    Y = (U[:, :1] + 0.5 * U[:, 1:]) + 0.01 * rng.normal(size=(3000, 1))
+    m = NodeModel(["a", "b"], ["y"], hidden=(8,), taus=(5.0, 30.0))
+    m.fit(U, Y, 1.0, epochs=5)
+    U2, Y2 = U.copy(), Y.copy()
+    U2[1000, 0] = np.nan
+    res, cov = m.residuals_covered(U2, Y2, 1.0)
+    res0, cov0 = m.residuals_covered(U, Y, 1.0)
+    assert np.isfinite(res).all()
+    assert not cov[1000] and not cov[1001]              # the gap and one sample of recovery
+    assert np.array_equal(cov[1002:], cov0[1002:]) and np.array_equal(cov[:1000], cov0[:1000])
+    assert np.allclose(res[1500:], res0[1500:], atol=1e-6)      # the filters forget the held value (tau 30 s)

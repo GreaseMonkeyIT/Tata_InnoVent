@@ -238,6 +238,15 @@ class ScrewCompressor:
                 self.overload.reset()
             self._go(self.STOPPED)
 
+    # the operator's reset (resets.py): the trip, the cause and the reset
+    def latched(self):
+        return self.state == self.TRIPPED
+
+    def cause_gone(self):
+        return self.t_elem < self.r.t_trip_c and (self.overload is None or self.overload.cool())
+
+    reset_latch = reset_trip
+
     def tags(self):
         return {"pressure_barg": self.reading_barg(), "element_c": self.t_elem,
                 "current_a": self.motor.amps, "power_kw": self.motor.p_in / 1000.0,
