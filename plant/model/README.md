@@ -1049,9 +1049,10 @@ reference torque and the power of it.
 
 Consequences for the engine. The documents have two more nodes, so a campaign trains them, and the live
 engine service refuses a plant whose documents differ from the models of its pack: a pack made before
-2026-10-28 needs a new campaign. F16 (a tight engine at cold-1) is a control case of the registry (a
-product fault, no machine root), and cold-1's drive torque now shows it: an alarm of the cold-1 node in an
-F16 run counts as a false alarm in the score.
+2026-10-28 needs a new campaign. F16 (a tight engine at cold-1) is a product fault, and cold-1's drive
+torque shows it. Until 2026-11-16 the registry had it as a control case with no root, so an alarm of the
+cold-1 node in an F16 run counted as a false alarm. Since then the root of F16 is cold-1: the station
+that measures the product must find it. F14 and F15 stay control cases.
 
 Every existing tag keeps its values: the new states read flags the models already had (`pallet-1.moving`
 is the flag of the power), and the flow only marks the rigging. Verification (`test_part_plc_states.py`):

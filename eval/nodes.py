@@ -37,6 +37,7 @@ import argparse
 import concurrent.futures as cf
 import datetime
 import json
+import math
 import os
 import sys
 import time
@@ -139,8 +140,14 @@ SEED_BASE = {"train": 30_000, "tuning": 40_000, "validation": 60_000, "test": 94
 SPLITS = ("train", "tuning", "validation", "test")
 BLOCK_D = 7
 # Run k of a split goes to month MONTHS[k % 12]: 4 runs fall in the 4 seasons, 12 runs in the 12
-# months. Inside the month, the golden-ratio sequence on k // 12 picks the day.
+# months. Inside the month, round k // 12 picks the day from a fixed order of the month's days
+# (2026-11-16, before: the golden-ratio sequence, which gave one day to two runs while other days
+# were free). A split uses every day of a month once before it uses a day again. The train split
+# keeps the first FIT_DAYS days of the order for the fit rounds, and the later rounds go round the
+# other days: with the default split of the training runs ("fit2"), a run that sets the spreads and
+# the limits is never on a day of the year that a fit run has.
 MONTHS = (0, 6, 3, 9, 1, 7, 4, 10, 2, 8, 5, 11)
+FIT_DAYS = 2
 _MONTH_END = (31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365)   # 2025, not a leap year
 
 
@@ -165,7 +172,21 @@ def day_of_year(seed):
         return None
     k = seed - SEED_BASE[split]
     days = split_days(split, MONTHS[k % 12])
-    return days[int((((k // 12) * 0.6180339887498949) % 1.0) * len(days))]
+    n, rnd = len(days), k // 12
+    step = max(1, round(n * 0.6180339887498949))        # the order: steps of about 0.62 of the month,
+    while math.gcd(step, n) != 1:                       # coprime with n, so it takes every day once
+        step += 1
+    if split == "train" and rnd >= FIT_DAYS:
+        j = FIT_DAYS + (rnd - FIT_DAYS) % (n - FIT_DAYS)
+    else:
+        j = rnd % n
+    return days[(j * step) % n]
+
+
+def shared_days(fit, calib):
+    """The days of the year that a fit run and a calibration run both have, sorted. Empty with the
+    default split of the training runs."""
+    return sorted({day_of_year(sd) for sd, _ in fit} & {day_of_year(sd) for sd, _ in calib})
 
 
 def fit_and_calibration(train, rule="thirds"):
@@ -235,7 +256,8 @@ def plant_version():
             h.update(fh.read())
     for fn in (simulate, new_plant, split_of, split_days, day_of_year, fault_plan, fault_step):   # the plant a seed gets
         h.update(inspect.getsource(fn).encode())
-    h.update(repr((DT, SAMPLE_S, WARMUP_S, LEAD_S, SEED_BASE, BLOCK_D, MONTHS, FAULT_TOL_S, FAULT_INFO)).encode())
+    h.update(repr((DT, SAMPLE_S, WARMUP_S, LEAD_S, SEED_BASE, BLOCK_D, MONTHS, FIT_DAYS, FAULT_TOL_S,
+                   FAULT_INFO)).encode())
     _VERSION.append(h.hexdigest()[:16])
     return _VERSION[0]
 
@@ -1486,6 +1508,9 @@ def main(argv=None):
         data[k].sort(key=lambda x: x[0])
     train = [(sd, p) for sd, p, _ in data[("train", "normal")]]
     fit, calib = fit_and_calibration(train, a.calib)
+    both = shared_days(fit, calib)
+    if both:                                    # not with the default split (FIT_DAYS and "fit2")
+        print(f"WARNING: {len(both)} days of the year have a fit run and a calibration run", flush=True)
     if a.no_added_loop_inputs:
         w = {n: dict(d, feeds=[t for t in d["feeds"] if t not in d.get("added_inputs", [])]) for n, d in w.items()}
     if not a.no_feedback_rule:
@@ -1509,6 +1534,9 @@ def main(argv=None):
                   f"{fitted[futs[f]]['wall_s']:.0f} s", flush=True)
     report = {"meta": {"hours": a.hours, "train_seeds": [sd for sd, _ in train], "splits": splits, "faults": fids,
                        "rule": a.rule, "calib_seeds": [sd for sd, _ in calib], "calib": a.calib,
+                       "train_days": len({day_of_year(sd) for sd, _ in train}),
+                       "fit_days": len({day_of_year(sd) for sd, _ in fit}),
+                       "calib_days": len({day_of_year(sd) for sd, _ in calib}), "shared_days": len(both),
                        "hidden": list(HIDDEN), "factory_seed": FACTORY_SEED, "instruments": INSTRUMENTS,
                        "no_added_loop_inputs": a.no_added_loop_inputs, "alpha": a.alpha, "limit": a.limit, "clip": a.clip,
                        "feedback_rule": not a.no_feedback_rule, "confirm_s": a.confirm, "var_steady_s": VAR_STEADY_S,
@@ -1595,7 +1623,9 @@ def report_md(report, a):
     m = report["meta"]
     splits = m["splits"]
     L = [f"# Node score ({m['date']})", "",
-         f"One method for every node (eval/nodes.py). Training: {len(m['train_seeds'])} runs of {a.hours} h. "
+         f"One method for every node (eval/nodes.py). Training: {len(m['train_seeds'])} runs of {a.hours} h "
+         f"on {m['train_days']} days of the year ({m['fit_days']} fit days, {len(m['calib_seeds'])} runs for the "
+         f"spreads and the limits on {m['calib_days']} days, {m['shared_days']} days in both). "
          f"Scored splits: {', '.join(splits)}, other days of the year. Alarm rule: {m.get('rule', 'gate')}.", "",
          "## Normal running (every alarm is false)", "",
          "| Node | Inputs | Weights | R2 held-out (per output) | " + " | ".join(f"{s}: runs with an alarm (95 % CI), per hour, time covered" for s in splits) + " |",

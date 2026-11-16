@@ -10,7 +10,7 @@ runs' labels (models.pkl), with every rate as a count, its n and a 95 % Wilson i
     the true root; the delay is from the onset to that incident's opening. When the incident rows have
     their candidates and victims (since 2026-10-22), "in an incident" counts the runs where the true
     root is in an incident that opens at or after the onset.
-  - a control case (F14 to F16, a load or product change): a run with an incident at or after the
+  - a control case (F14 and F15, a load or material change): a run with an incident at or after the
     onset is a false alarm.
   - a pair: passed when every real root is named by an incident that opens at or after the first onset.
   - false incidents: every incident of a normal run, and every incident that opens before the onset of

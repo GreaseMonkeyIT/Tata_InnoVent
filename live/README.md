@@ -244,7 +244,7 @@ python -m live.score rows.json eval/results/<campaign> --out live-score.md
 | Root in an incident | the true root is a candidate, a victim or the root of an incident from the onset |
 | Delay | from the onset to that first incident |
 | False incidents | every incident of a normal run, and every incident before an onset, per hour |
-| Controls | runs of F14 to F16 with an incident after the onset |
+| Controls | runs of F14 and F15 with an incident after the onset |
 | Pairs | every real root named by an incident after the first onset |
 | Extra incidents | the incidents of a single-fault run after the first one from the onset |
 
