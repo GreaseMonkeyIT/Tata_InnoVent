@@ -64,10 +64,12 @@ class HourlyWeather:
         with open(path, newline="") as fh:
             lines = [ln for ln in fh]
         start = next(i for i, ln in enumerate(lines) if ln.startswith("YEAR,"))
-        for r in csv.DictReader(lines[start:]):
+        for k, r in enumerate(csv.DictReader(lines[start:])):
             t, rh, p = float(r["T2M"]), float(r["RH2M"]), float(r["PS"])
             if min(t, rh, p) <= -999.0:
-                continue
+                # a record that is left out moves every later hour of the year (audit, 2026-11-16)
+                raise ValueError(f"{path}: record {k + 1} has a missing value (-999). Fill the gap in "
+                                 "the file, the reader does not skip a record.")
             rows.append((t, rh, p))
         if len(rows) < 48:
             raise ValueError(f"{path}: too few weather records")

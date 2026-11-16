@@ -71,6 +71,22 @@ class PlasmaCutter:
         self.p_el = 0.0
         self.u_arc = 0.0
         self.gated, self.go = False, False   # gated: the line starts each plate set (plant flow)
+        self._fault_in_cut = False           # the gas fault came in a cut (the cut starts again)
+
+    # the operator's reset (resets.py): the fault, the cause and the reset
+    def latched(self):
+        return self.state == "gas_fault"
+
+    def cause_gone(self):
+        return self.air_bar >= self.r.air_bar_min
+
+    def reset_latch(self):
+        """The torch goes back to the pierce point of the cut that the fault stopped, and that cut
+        starts again with a new arc start."""
+        if self.state == "gas_fault":
+            if self._fault_in_cut:
+                self.n_pierce -= 1
+            self.state, self.t_state = "traverse", 0.0
 
     def worn(self):
         r = self.r
@@ -90,7 +106,7 @@ class PlasmaCutter:
             self.state, self.t_state, self.n_pierce = "traverse", 0.0, 0
         elif self.state == "traverse" and self.t_state >= 4.0:
             if self.air_bar < r.air_bar_min:
-                self.state = "gas_fault"
+                self.state, self._fault_in_cut = "gas_fault", False
             else:
                 self.state, self.t_state, self.seg_left = "cut", 0.0, seg_m
                 self.n_pierce += 1
@@ -100,7 +116,7 @@ class PlasmaCutter:
             self.seg_left -= r.cut_mm_min / 60000.0 * dt
             self.arc_s += dt
             if self.air_bar < r.air_bar_min:
-                self.state = "gas_fault"
+                self.state, self._fault_in_cut = "gas_fault", True
             elif self.seg_left <= 0:
                 if self.n_pierce >= self.pierces:
                     self.plates += 1

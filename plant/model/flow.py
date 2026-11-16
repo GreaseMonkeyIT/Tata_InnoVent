@@ -103,6 +103,9 @@ class FrameFlow(_Flow):
         self._press_member = None
         self._tool_wait = [False, False]
         self._blast_kind = None
+        self._cross_pressed = self._cross_welded = 0     # cross members of the present frame
+        self.q_cross_blast = 0                           # frames' cross member sets waiting for blast-1
+        self._p1_idle = self._p2_idle = False            # press-1 and press-2 were idle in the last step
 
     def _new(self, key, value):
         old = self._seen.get(key, value)
@@ -144,7 +147,7 @@ class FrameFlow(_Flow):
             self.bends_left += self.BENDS
             self.strokes_left += self.STROKES
             self.weld_queue += self.WELDED
-            self._cross_pressed = getattr(self, "_cross_pressed", 0) + self.CROSS - self.WELDED
+            self._cross_pressed += self.CROSS - self.WELDED
         if pl.state == "load" and not pl.go and self.plates_queue > 0 and not self._plasma_loading:
             self._plasma_loading = True
             self.plates_queue -= 1
@@ -154,18 +157,25 @@ class FrameFlow(_Flow):
         if self._new("bends", pb.bends):
             self.bends_left = max(0, self.bends_left - 1)
         pb.auto = self.bends_left > 0
-        if pb.phase == pb.IDLE and pb.t_phase < dt * 1.5:
+        # one handling time per idle phase, drawn when the press becomes idle. Before 2026-11-16 a
+        # test on the phase time drew it twice at a step of 0.1 s, and the count depended on the
+        # step length (audit P-10)
+        idle = pb.phase == pb.IDLE
+        if idle and not self._p1_idle:
             pb.handling_s = handling_s(self.rng, self.H_BEND)
+        self._p1_idle = idle
         p2 = p.press2
         if self._new("strokes", p2.strokes):
             self.strokes_left = max(0, self.strokes_left - 1)
         p2.auto = self.strokes_left > 0
-        if p2.state == p2.IDLE and p2.t_state < dt * 1.5:
+        idle = p2.state == p2.IDLE
+        if idle and not self._p2_idle:
             p2.handling_s = handling_s(self.rng, self.H_STROKE)
+        self._p2_idle = idle
         # weld cells: a cross member once its bends and gussets of that frame are done
         for k, w in enumerate(p.welders):
             if self._new(f"weld{k}", w.parts):
-                self._cross_welded = getattr(self, "_cross_welded", 0) + 1
+                self._cross_welded += 1
             if (w.state == "change" and not w.go and self.weld_queue > 0 and not self._weld_loading[k]
                     and self.bends_left == 0 and self.strokes_left == 0):
                 self._weld_loading[k] = True
@@ -173,12 +183,11 @@ class FrameFlow(_Flow):
                 self.after(self.H_FIXTURE, lambda w=w, k=k: (setattr(w, "go", True),
                                                              self._weld_loading.__setitem__(k, False)))
         # cross members of a frame go to blast as one pass when all six are ready
-        welded = getattr(self, "_cross_welded", 0)
-        pressed = getattr(self, "_cross_pressed", 0)
+        welded, pressed = self._cross_welded, self._cross_pressed
         if welded >= self.WELDED and pressed >= self.CROSS - self.WELDED and self.bends_left == 0:
             self._cross_welded = welded - self.WELDED
             self._cross_pressed = pressed - (self.CROSS - self.WELDED)
-            self.q_cross_blast = getattr(self, "q_cross_blast", 0) + 1
+            self.q_cross_blast += 1
         # blast-1: a side member or a frame's cross members per pass
         bl = p.blast
         if self._new("blasted", bl.parts):
@@ -192,7 +201,7 @@ class FrameFlow(_Flow):
             if self.q_blast > 0:
                 kind, length = "side", self.m.length_m
                 self.q_blast -= 1
-            elif getattr(self, "q_cross_blast", 0) > 0:
+            elif self.q_cross_blast > 0:
                 kind, length = "cross", 1.0
                 self.q_cross_blast -= 1
             if kind:

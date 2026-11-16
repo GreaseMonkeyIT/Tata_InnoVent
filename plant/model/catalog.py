@@ -253,14 +253,29 @@ DBC_130 = CncRating(p_s1_kw=22.0, p_30min_kw=26.0, torque_nm=3383.0, rpm_max=250
 # ------------------------------------------------------------------------------------ conveyor-1 --
 from .conveyor import ConveyorRating   # noqa: E402
 
-# SEW DRN132S4 5.5 kW IE3, efficiency 89.6 / 90.6 / 90.6 % at 100 / 75 / 50 % load (SEW addendum
-# 33089094, 3.3.4); SEW R/F/K 3-stage gear unit up to 96 %; steel load on rollers mu_r 0.01 to 0.02
-# (Pulseroller guide) -> 0.015. Rated current 11.1 A derived (P / (sqrt3 V PF eta), PF 0.80 project
-# choice). Line speed 0.2 m/s, acceleration 0.1 m/s2, empty drag 300 N: project choices.
+# SEW R/F/K 3-stage gear unit up to 96 %; steel load on rollers mu_r 0.01 to 0.02 (Pulseroller
+# guide) -> 0.015. Line speed 0.2 m/s at the motor's rated speed, empty drag 300 N: project choices.
 ROLLER_CONVEYOR = ConveyorRating(
-    p_motor_kw=5.5, eta_motor=((1.0, 0.896), (0.75, 0.906), (0.5, 0.906)), eta_gear=0.96,
-    v_mps=0.2, accel_mps2=0.1, mu_r=0.015, roller_drag_n=300.0, i_rated_a=11.1,
-    source="SEW DRN132S4 IE3 addendum, SEW gear efficiency, Pulseroller guide")
+    eta_gear=0.96, v_mps=0.2, mu_r=0.015, roller_drag_n=300.0,
+    source="SEW gear efficiency, Pulseroller guide")
+
+# The conveyor's motor (2026-11-16, audit P-13): a 5.5 kW 4-pole IE3 cage motor of frame 132S, 400 V
+# delta, 50 Hz, IC411, direct on line. Regal Rexnord (Rotor nl) 6RN132S04E30, product information
+# packet of model 6RN132S04E30U463041 (datasheet V2.07, created 2023-01-19):
+# https://media.marathonelectric.com/images/d120001/medias/docus/572/Article_6RN132S04E30U463041_DataPack_9.pdf
+# 10.5 A, 1475 rpm, 36 N m, efficiency 89.6 / 89.6 / 88.6 % and power factor 0.84 / 0.80 / 0.71 at
+# 100 / 75 / 50 % load, locked rotor current 8.2 x and torque 2.8 x, breakdown torque 3.9 x, no-load
+# current 4.4 A, inertia 0.046 kg m2, 75 kg, winding rise class B (80 K). The earlier model used the
+# efficiency points of an SEW DRN132S4 (the same size and class: 89.6 % at full load). The SEW
+# addendum does not give the starting data that the motor model needs, so this datasheet replaced it.
+RN132S4_5KW5 = MotorRating(
+    p_kw=5.5, v_ll=400.0, f_hz=50.0, poles=4, n_rpm=1475.0, i_a=10.5,
+    eta=0.896, pf=0.84, is_in=8.2, ts_tn=2.8, tmax_tn=3.9, j_kgm2=0.046,
+    eta_75=0.896, eta_50=0.886, pf_75=0.80, pf_50=0.71, i0_a=4.4,
+    rise_k=80.0, t_amb_c=40.0, mass_kg=75.0,
+    source="Regal Rexnord (Rotor nl) 6RN132S04E30 datasheet V2.07, 2023-01-19")
+# Datasheet values that the fit does NOT use. The tests check the model against them.
+RN132S4_5KW5_CHECKS = {"tmin_tn": 2.2}
 
 # ------------------------------------------------------------------- fabrication line stations --
 from .fab_stations import PaintRating, PlasmaRating, ScannerRating, ShotBlastRating, WelderRating   # noqa: E402

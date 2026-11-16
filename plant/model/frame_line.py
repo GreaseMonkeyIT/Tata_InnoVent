@@ -29,6 +29,7 @@ import math
 import random
 from dataclasses import dataclass
 
+from .cycle import EVENT_EPS_S, periods
 from .gas import Burner, BurnerRating
 from .motor import InductionMotor
 
@@ -87,6 +88,7 @@ class PunchLine:
         self.disp_m3 = q / (self.w_n / (2.0 * math.pi))
         self.rng = random.Random(f"punch:{name}:{seed}")
         self.state, self.t_state = self.IDLE, 0.0
+        self._hit_k = 0                  # whole hits done since the state began (the event counter)
         self.holes_left = 0
         self.hits = 0                    # hits on the present punch
         self.wear_per_hit = 1.0 / r.life_hits
@@ -101,7 +103,7 @@ class PunchLine:
     def begin(self, holes, uts_mpa=None):
         """Load a member with `holes` holes (the plant flow calls this after the handling)."""
         if self.state == self.IDLE:
-            self.holes_left, self.state, self.t_state = holes, self.PIERCE, 0.0
+            self.holes_left, self.state, self.t_state, self._hit_k = holes, self.PIERCE, 0.0, 0
             if uts_mpa is not None:
                 self.uts_mpa = uts_mpa
 
@@ -119,14 +121,19 @@ class PunchLine:
         p = r.p_circ_bar
         self.p_el_axes = 0.0
         if self.state == self.PIERCE:
-            ph = self.t_state % r.hit_s
-            positioning = ph < r.hit_s - r.stroke_s
+            # A hit ends when the count of whole periods rises (cycle.py), not when
+            # `t % period < dt`: the time is a sum of steps, and that test moved a hit by one step and
+            # lost about one hit in 3,000 (audit P-15, 2026-11-16).
+            k = periods(self.t_state, r.hit_s)
+            ph = max(0.0, self.t_state - k * r.hit_s)
+            positioning = ph < r.hit_s - r.stroke_s - EVENT_EPS_S
             if positioning:
                 self.p_el_axes = r.axes_kw * 1000.0
             else:
                 f = self.force_kn()
                 p = min(r.p_max_bar, f * 1e3 / self.area / 1e5)
-            if ph < dt and self.t_state > dt:              # one hit done
+            hit, self._hit_k = k > self._hit_k, k
+            if hit:                                        # one hit done
                 self.holes_left -= 1
                 self.holes += 1
                 self.hits += 1
@@ -141,7 +148,7 @@ class PunchLine:
             if self.t_state >= r.change_s:
                 self.hits, self.wear, self.punches = 0, 0.0, self.punches + 1
                 if self.holes_left > 0:
-                    self.state, self.t_state = self.PIERCE, 0.0
+                    self.state, self.t_state, self._hit_k = self.PIERCE, 0.0, 0
                 else:
                     self.members += 1
                     self.state, self.t_state = self.IDLE, 0.0
@@ -215,6 +222,12 @@ class _Tank:
 
 class CedLine:
     WAIT = "wait"
+    # The metal temperature that a load reaches in the cure oven: the top of the patents' window
+    # (150 to 180 C metal for 12 to 30 min, catalog.py). It is under the oven air setpoint (oven_c).
+    CURE_METAL_C = 180.0
+    # the share of the circulation and ultrafiltration pump power that becomes heat in the bath
+    # (project choice)
+    PUMP_HEAT_SHARE = 0.5
 
     def __init__(self, name, r, gas_supply, chiller, t_shop=30.0):
         self.name, self.r = name, r
@@ -300,15 +313,15 @@ class CedLine:
         # CED bath: the rectifier power becomes heat in the bath, the pumps too; chiller-1 cools the
         # circulation (its tempering valve holds the stream at its setpoint)
         p_dc = self.v_dc * self.i_dc
-        q_in = p_dc + r.pumps_kw * 1000.0 * 0.5
+        q_in = p_dc + r.pumps_kw * 1000.0 * self.PUMP_HEAT_SHARE
         self.q_chill = self.chiller.remove(self.t_bath, r.bath_circ_kgs, dt) if self.chiller else 0.0
-        self.t_bath += (q_in - self.q_chill + 0.0) / self.c_bath * dt
+        self.t_bath += (q_in - self.q_chill) / self.c_bath * dt
         # cure oven
         part_load = 0.0
         for o in self.oven:
             o[1] -= dt
             if o[2] > 0.0:
-                part_load += o[0] * STEEL_CP * (180.0 - self.t_shop) / (0.5 * r.cure_s)
+                part_load += o[0] * STEEL_CP * (self.CURE_METAL_C - self.t_shop) / (0.5 * r.cure_s)
                 o[2] -= dt
         done = [o for o in self.oven if o[1] <= 0.0]
         if done:

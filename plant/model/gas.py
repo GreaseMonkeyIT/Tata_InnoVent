@@ -1,5 +1,5 @@
 """Fuel gas: the plant's natural gas supply, its pressure regulator, the header, and the burners
-that take gas from it (ideas.md 11.7; users: furnace-1 and the paint bake oven).
+that take gas from it (ideas.md 11.7; users: the tank burners and the cure oven of ced-1).
 
   - Supply: the utility line pressure upstream of the regulator (a fault lowers it, F10).
   - Regulator: holds its outlet at the set pressure with a small droop (the outlet falls in
@@ -63,6 +63,12 @@ class GasSupply:
 
     def heat_w(self):
         return sum(b.heat_w for b in self.burners)
+
+    def holds(self, burner):
+        """True when the header stays at or above this burner's low-gas switch with every burner at
+        its rated flow: the lockout's cause is gone (resets.py). It reads the supply, it changes
+        nothing."""
+        return self.outlet(sum(b.q_n_m3h for b in self.burners)) >= burner.r.p_low_trip_kpa
 
 
 @dataclass(frozen=True)

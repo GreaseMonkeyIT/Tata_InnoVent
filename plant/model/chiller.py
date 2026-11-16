@@ -22,7 +22,7 @@ Control (the unit's own controller):
 Protection: a class 10 overload relay on the compressor current and ANSI 27 undervoltage
 (protection.py). Current = P / (sqrt(3) V PF), with a low supply voltage raising the current
 (constant power), as for the motors.
-Faults (parameters only): condenser fouling (dirty coils, F9) raises the effective condensing air
+Faults (parameters only): condenser fouling (dirty coils) raises the effective condensing air
 temperature by `fouling_k`, which costs capacity and power as a hotter day does.
 """
 import bisect
@@ -198,6 +198,17 @@ class AirCooledChiller:
         if self.overload.step(self.amps, dt):
             self.tripped = True
         return q
+
+    # the operator's reset (resets.py): the trip, the cause and the reset
+    def latched(self):
+        return self.tripped
+
+    def cause_gone(self):
+        return self.overload.cool()
+
+    def reset_latch(self):
+        self.overload.reset()
+        self.tripped = False
 
     def check(self):
         out = []
