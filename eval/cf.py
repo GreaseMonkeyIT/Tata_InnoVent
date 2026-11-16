@@ -208,7 +208,7 @@ def fault_job(kind, path, info, window_s=WINDOW_S, post_s=POST_S):
                 extra.append(t)
         times = sorted(times + extra)
     if info.get("control"):
-        times = []                      # no root to name (F14 to F16)
+        times = []                      # no root to name (F14, F15)
     times = times[:1] if kind == "fault" else times
     rec["windows"] = [window_terms(run, t, window_s, post_s) for t in times]
     rec["hit"] = hit

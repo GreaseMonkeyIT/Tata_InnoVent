@@ -902,3 +902,30 @@ def test_cache_key_does_not_depend_on_line_endings(tmp_path, monkeypatch):
     monkeypatch.setattr(N, "ROOT", str(tmp_path / "lf"))
     monkeypatch.setattr(N, "_VERSION", [])
     assert N.plant_version() != keys[0][0]
+
+
+def test_fit_days_and_limit_days_do_not_meet():
+    """Audit E-8: with the default campaign (120 training runs, "fit2") no run that sets the spreads
+    and the limits is on a day of the year that a fit run has, and the runs use every day of the
+    train split. A split uses each day of a month once before it uses one again."""
+    import collections
+    train = [(N.SEED_BASE["train"] + i, None) for i in range(N.DEFAULT_TRAIN)]
+    fit, calib = N.fit_and_calibration(train, N.DEFAULT_CALIB)
+    assert len(fit) == 24 and len(calib) == 96
+    assert N.shared_days(fit, calib) == []
+    assert len({N.day_of_year(sd) for sd, _ in fit}) == 24
+    all_days = {d for m in range(12) for d in N.split_days("train", m)}
+    assert {N.day_of_year(sd) for sd, _ in train} == all_days and len(all_days) == 78
+    # the first 6 rounds (72 runs) are on 72 different days: every month has at least 6 days
+    assert len({N.day_of_year(sd) for sd, _ in train[:72]}) == 72
+    # a scored split: 30 normal runs are on 30 days, and 78 rounds use each day of the split once
+    for split in ("tuning", "validation", "test"):
+        b = N.SEED_BASE[split]
+        assert len({N.day_of_year(b + i) for i in range(30)}) == 30
+        for m in range(12):
+            n = len(N.split_days(split, m))
+            got = collections.Counter(N.day_of_year(b + N.MONTHS.index(m) + 12 * r) for r in range(2 * n))
+            assert set(got.values()) == {2} and len(got) == n
+    # another split of the training runs can share days, and the campaign says so
+    fit3, cal3 = N.fit_and_calibration(train, "fit3")
+    assert N.shared_days(fit3, cal3)

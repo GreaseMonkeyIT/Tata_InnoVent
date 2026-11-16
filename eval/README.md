@@ -117,6 +117,16 @@ every month. Run k of a split goes to the month `MONTHS[k % 12]`: 4 training day
 April, July and October, and 12 training days cover all 12 months. The seed still sets the start
 hour, the noise and the material flow. A run can be at most 24 h long, warm-up included.
 
+Inside the month, round `k // 12` picks the day from a fixed order of the month's days (since
+2026-11-16). A split uses every day of a month once before it uses a day again. The train split
+keeps the first 2 days of the order (`FIT_DAYS`) for the fit rounds, and the later rounds go round
+the other days. The default campaign has 120 training runs on all 78 days of the train split: 24 fit
+runs on 24 days, and 96 runs for the spreads and the limits on the other 54 days. No day of the year
+has a fit run and a limit run. A limit day can have two limit runs, with another plant seed and
+another start hour. Another split of the training runs (`--calib fit3`, `fit4`, `thirds`) can share
+days: the campaign prints a warning, and the report's first line gives the count. Before this rule
+the 120 runs were on 74 days, and 24 of the 96 limit runs were on a day that a fit run also had.
+
 Warm-up and lead (since LOG-116): the plant runs 9 h before a run is scored. That is 3 x its
 slowest time constant, the transformer top oil (180 min), so about 5 % of the gap from the start
 state is left. It was 30 min, and the oil still heated through the scored hours. The last 2 h of the
@@ -177,7 +187,7 @@ then the validation split (`--splits tuning`, `--splits validation`). The report
 `h_spike` (set for every campaign, used only with `--spike`), and its `meta` records `spike`.
 
 Limits: each node takes h from its calibration days. The default (`--alpha` not set) is the largest
-calibration-day maximum, so with 96 spread days a node passes it on about 1 normal day in 97. With
+calibration-day maximum, so with 96 spread runs a node passes it on about 1 normal run in 97. With
 `--alpha`, the split-conformal quantile of the day maxima at that alpha, and with `--limit gumbel` a
 Gumbel fit to them. Never below the textbook 5.
 
@@ -218,7 +228,7 @@ Fault pairs (`--pairs F6+F13,F7+F8 --pair-runs 10`, LOG-118, ideas.md 11.9 and 1
 two faults, each at its own random severity and onset (`simulate_multi`). The engine names as roots
 the machines that alarm after the first onset, except one that a machine upstream of it in the
 documents (not in a cycle with it) alarmed before, by at most 120 s. A pair passes when every real
-root (not the control cases F14 to F16) is named and has alarmed for its own fault: a first alarm
+root (not the control cases F14 and F15) is named and has alarmed for its own fault: a first alarm
 after its onset, or, when the other fault already holds the machine in alarm, a single CUSUM sum of
 the machine that crosses its limit with a change that began after the onset (`crossings`).
 
@@ -467,3 +477,9 @@ a tag was a column with no values.
 **The cache key and line endings.** `plant_version` and `view_version` read the model files with the
 line endings made equal (CRLF read as LF). Two checkouts of one commit now have one key, whatever the
 line endings on disk.
+
+**F16 is a fault of cold-1 (2026-11-16).** The registry had F16 (a tight engine) as a control case
+with no root. cold-1 measures the torque that F16 changes, so an alarm of cold-1 was a correct finding
+that the report counted as a false alarm. The root of F16 is now cold-1, and the fault table scores it
+as the other faults. It is a product fault, not a machine fault: give its row apart from F1 to F13
+when a total is compared with a campaign before this date. The control cases are F14 and F15.

@@ -23,7 +23,7 @@ class Fault:
     fid: str
     title: str
     node: str            # the true root (11.10 "Expected root"), "" for a control case
-    control: bool        # a load or product change, not a machine fault (F14, F15, F16)
+    control: bool        # a load or material change that no node measures as a fault (F14, F15)
     unit: str
     healthy: float       # the parameter value of a healthy plant (the magnitude that means "no fault")
     set: Callable        # set(plant, magnitude)
@@ -113,7 +113,10 @@ FAULTS = {f.fid: f for f in (
     Fault("F13", "washer-1 heater control holds the tank hotter", "washer-1", False, "K above setpoint", 0.0, _washer_heater),
     Fault("F14", "hot-1 runs a heavy schedule (no fault)", "", True, "mean s to rig the next engine", None, _hot_heavy),
     Fault("F15", "harder plate at press-1 (no machine fault)", "", True, "plate UTS, MPa", None, _hard_plate),
-    Fault("F16", "a tight engine at cold-1 (product fault)", "", True, "share of extra friction", 0.0, _tight_engine),
+    # F16 is a product fault, not a machine fault. cold-1 measures the torque that it changes, so the
+    # station that must find it is cold-1 (2026-11-16: before, a control case with no root)
+    Fault("F16", "a tight engine at cold-1 (product fault)", "cold-1", False, "share of extra friction", 0.0,
+          _tight_engine),
 )}
 
 
