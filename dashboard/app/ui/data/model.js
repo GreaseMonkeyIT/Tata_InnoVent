@@ -112,11 +112,20 @@ export function mockVerdict(tRel, on) {
 export function liveVerdict(state, rep) {
   const open = (state?.open || []).filter((i) => i.named);
   if (!open.length) return { state: "steady", since: null };
-  const inc = open.reduce((a, b) => (b.t0_plant > a.t0_plant ? b : a));
-  const root = String(inc.named).split(",")[0];
-  const members = [...Object.keys(inc.hit || {}), ...Object.keys(inc.victims || {})];
-  const affected = [...new Set(members)].filter((m) => m !== root);
+  // Which incident the verdict shows when more than one is open: of the incidents with a machine in alarm
+  // now, the one that opened first (the cause that came first); with none in alarm, the newest. The others
+  // are counted in the text and stand in the event log. Before, the newest incident always won, so a false
+  // alarm that opened after a fault hid the fault.
   const inAlarm = new Set(state.machines_in_alarm || []);
+  const membersOf = (i) => [...Object.keys(i.hit || {}), ...Object.keys(i.victims || {})];
+  const live = open.filter((i) => membersOf(i).some((m) => inAlarm.has(m)));
+  const inc = live.length ? live.reduce((a, b) => (b.t0_plant < a.t0_plant ? b : a))
+    : open.reduce((a, b) => (b.t0_plant > a.t0_plant ? b : a));
+  const others = open.length - 1;
+  const more = others > 0 ? ` ${others} more incident${others > 1 ? "s are" : " is"} open: see the event log.` : "";
+  const root = String(inc.named).split(",")[0];
+  const members = membersOf(inc);
+  const affected = [...new Set(members)].filter((m) => m !== root);
   const sc = Object.values(inc.cf_scores || {}).sort((a, b) => b - a);
   const strength = inc.named_cf && sc.length ? sc[0] / (sc[0] + (sc[1] > 0 ? sc[1] : 0)) : 0.5;
   const list = affected.length ? affected.join(", ") : null;
@@ -125,8 +134,8 @@ export function liveVerdict(state, rep) {
     : `${root} alarmed first, upstream of the other machines in alarm${list ? ` (${list})` : ""} in the plant documents.`;
   return {
     state: members.some((m) => inAlarm.has(m)) ? "incident" : "recovering",
-    opened: inc.t0_plant - rep.t0, root, medium: VITAL[root]?.label ?? "", affected, strength,
-    text: `The engine names ${root} as the root cause. ${how}`,
+    opened: inc.t0_plant - rep.t0, root, medium: VITAL[root]?.label ?? "", affected, strength, others,
+    text: `The engine names ${root} as the root cause. ${how}${more}`,
     recoverText: `The machines of this incident no longer alarm. It closes after 10 min without an alarm.`,
     todo: `Check ${root} first${list ? `; ${list} react to it` : ""}.`,
     rootWhat: inc.named_cf ? "Root cause, named by the engine (counterfactual)" : "Root cause, named by the engine (graph rule)",
@@ -274,7 +283,7 @@ export function createModel(rep, { mock = true } = {}) {
       }
       for (const tag of BAND_TAGS) {
         const lvl = bandLevel(bands[tag], snap.values[tag]);
-        if (lvl) { mem.out[tag] ??= t; if (t - mem.out[tag] >= 10) add(tag.split(".")[0].replace(/^psu-.*/, "tr-1"), lvl, `${cap(vitalLabel(tag))} outside its normal band`, [tag]); }
+        if (lvl) { mem.out[tag] ??= t; if (t - mem.out[tag] >= 10) add(tag.split(".")[0].replace(/^psu-[ab]$/, "tr-1").replace(/^psu-[cd]$/, "tr-2"), lvl, `${cap(vitalLabel(tag))} outside its normal band`, [tag]); }
         else delete mem.out[tag];
       }
       for (const st of Object.values(stations)) if (st.cls === "fault" || st.cls === "warn") add(st.name, st.cls === "fault" ? "alarm" : "warn", cap(st.text), st.vital?.band ? [st.vital.tag] : []);

@@ -13,8 +13,9 @@ and phase input per machine, written by hand). Here nothing is per machine:
   - A machine can have several nodes ("<asset>:loop" per PLC control loop, "compressor-1:air"),
     a text output gives one output per category, and an input that is an output of the asset's own
     control loops does not count for coverage (LOG-117). Faults are scored per machine.
-  - Detection (--rule, default `cusumk` since LOG-115): a two-sided CUSUM on each residual, with a
-    k per output from the slow bias of the calibration days and a limit per node from the same days.
+  - Detection (--rule, default `cusumkv` since LOG-118): a two-sided CUSUM on each residual, with a
+    k per output from the slow bias of the calibration days and a limit per node from the same days,
+    and a one-sided CUSUM on the variance of each residual.
     The options: `gate`, today's engine gate (the 35th percentile of |z| in the last 120 s above
     3.5, so 79 of the 120 samples), as in eval/machines.py; `cusum` (k = 0.5); `both` (the gate or
     `cusum`). --spike (off by default, 2026-10-28) adds a limit on one sample's |z| per node from the
@@ -26,11 +27,11 @@ and separate days of the year (`day_of_year`: blocks of 7 days in turn, every sp
 month). The test split runs only with --freeze. A change to the engine is kept only if it holds
 on the validation split, not only on the tuning split it was made on.
 
-First job (this file, 2026-10-15): false alarms per node in normal running across the seasons, on
-the tuning and the validation splits. Fault trials come when the fault magnitude rule is decided
-(ideas.md 16.2, faults.py).
+A campaign scores the normal runs (false alarms per node across the seasons), the faults of the
+registry (plant/model/faults.py, magnitudes by fault_ranges.py) and the fault pairs. eval/README.md has
+the switches and the rules. eval/blind.py scores faults that the registry does not hold.
 
-    python -m eval.nodes --hours 6 --train 36 --runs 8 --workers 4
+    python -m eval.nodes --hours 6 --runs 8 --faults F1,F6 --fault-runs 10 --workers 4
 """
 import argparse
 import concurrent.futures as cf
@@ -170,7 +171,8 @@ def day_of_year(seed):
 def fit_and_calibration(train, rule="thirds"):
     """Split the training runs [(seed, run)] into the days the models fit on and the days that set
     the residual spreads. The training runs come in rounds of 12, one day per month (MONTHS).
-    rule "thirds" (the default): every third round is for the spreads: with 36 runs, 24 days fit
+    rule "thirds" (this function's default; a campaign uses "fit2", DEFAULT_CALIB): every third round
+    is for the spreads: with 36 runs, 24 days fit
     (2 per month) and 12 days set the spreads (1 per month), so both cover the year.
     rule "fit2" (2026-10-18): the first two rounds fit and every later round sets the spreads: with
     60 runs, 24 fit days and 36 spread days (3 per month), for steadier limits.
@@ -206,6 +208,13 @@ APPLIED_AT_LOAD = {"instruments.py", "wiring.py"}       # plant/model files read
 _VERSION = []
 
 
+def _text_bytes(path):
+    """The bytes of a source file with CRLF read as LF. git can write one commit with either line
+    ending, and the key must not depend on that (audit P-19, 2026-11-16)."""
+    with open(path, "rb") as fh:
+        return fh.read().replace(b"\r\n", b"\n")
+
+
 def plant_version():
     """A hash of everything that decides a run's plant tags: the plant model's source and data files
     (except those applied at load), the weather file and the source of `simulate`."""
@@ -219,8 +228,7 @@ def plant_version():
     for f in sorted(os.listdir(mdir)):
         if f.endswith((".py", ".json")) and f not in APPLIED_AT_LOAD:
             h.update(f.encode())
-            with open(os.path.join(mdir, f), "rb") as fh:
-                h.update(fh.read())
+            h.update(_text_bytes(os.path.join(mdir, f)))
     wpath = os.environ.get("VISR_WEATHER", WX.DEFAULT_FILE)
     if os.path.exists(wpath):
         with open(wpath, "rb") as fh:
@@ -424,8 +432,11 @@ def record(seed, hours, fault=None):
     inst = Instruments(FACTORY_SEED, noise=INSTRUMENTS, ranges=instrument_ranges(p))
     n = len(next(iter(raw.values())))
     rows = {}
+    missing = [t for t in need if t not in raw]
+    if missing:                                 # before 2026-11-16 such a tag was a column of NaN
+        raise KeyError(f"the documents name tags that the plant does not give: {missing}")
     for t in need:                              # each instrument draws its noise from its own stream
-        col = raw.get(t, [None] * n)
+        col = raw[t]
         rows[t] = col if (t in commands or not INSTRUMENTS) else inst.read_column(t, col, seed)
     return w, {t: _array(v) for t, v in rows.items()}, info
 
@@ -528,8 +539,7 @@ def view_version():
     h = hashlib.sha256(plant_version().encode())
     mdir = os.path.join(ROOT, "plant", "model")
     for f in sorted(APPLIED_AT_LOAD):
-        with open(os.path.join(mdir, f), "rb") as fh:
-            h.update(fh.read())
+        h.update(_text_bytes(os.path.join(mdir, f)))
     for fn in (record, _array, Text.encode, save_view):
         h.update(inspect.getsource(fn).encode())
     h.update(repr((FACTORY_SEED, INSTRUMENTS)).encode())
@@ -614,6 +624,19 @@ class RunsModel(NodeModel):
             i += n
         return np.vstack(out)
 
+    def gap_mask(self, U, dt):
+        """The gap rule's mask per run (twin/node_model.py `gap_ok`), without the rows of each lead."""
+        if not self.bounds:
+            return super().gap_mask(U, dt)
+        if np.isfinite(U).all():
+            return None
+        out, i = [], 0
+        for n, lead in zip(self.bounds, self.leads or [0] * len(self.bounds)):
+            ok = super().gap_mask(U[i:i + n], dt)
+            out.append((np.ones(n, bool) if ok is None else ok)[lead:])
+            i += n
+        return np.concatenate(out)
+
 
 class Run(dict):
     """The tags of one run, {tag: column}, and `lead`: the samples at its start that only warm the
@@ -652,6 +675,9 @@ class Node:
         self.counter_resets = True      # a counter that steps down was reset: its change is the new value
         self.spike = False              # the spike rule (--spike): one sample past h_spike alarms
         self.h_spike = None             # its limit, from the calibration days (set for every rule)
+        # each CUSUM sum holds at cap x its limit (None, the default: no limit on a sum). Audit E-1: with
+        # no limit a strong fault of an hour keeps the alarm on for more than a day after its repair
+        self.cap = None
 
     def design(self, runs):
         """Input names from the documents: numeric feeds and commands as they are, categorical
@@ -875,11 +901,12 @@ class Node:
         if self.rule == "gate":
             out = gate(np.abs(z))
         else:
-            sms = cusum(z, cov, self.k, cols=True)
+            cap = getattr(self, "cap", None)                # (a node saved before 2026-11-16 has none)
+            sms = cusum(z, cov, self.k, cols=True, cap=cap * self.h if cap else None)
             self._stats.append((sms, self.h))
             out = cusum_alarm(sms.max(axis=1) if sms.size else np.zeros(len(cov)), self.h)
             if self.rule == "cusumkv":
-                svs = cusum_up(self.var_stat(z, cov), cov, self.kv, cols=True)
+                svs = cusum_up(self.var_stat(z, cov), cov, self.kv, cols=True, cap=cap * self.hv if cap else None)
                 self._stats.append((svs, self.hv))
                 out |= cusum_alarm(svs.max(axis=1) if svs.size else np.zeros(len(cov)), self.hv)
             if self.rule == "both":
@@ -990,23 +1017,38 @@ def gate(a, w=None):
     return out
 
 
-def cusum(z, cov, k=CUSUM_K, cols=False):
+def _capped(x, cap):
+    """The sums S = min(cap, max(0, S + x)) per column, from 0 (the recursion itself: the cumulative form
+    has no limit). x: T x m increments."""
+    s, out = np.zeros(x.shape[1]), np.empty_like(x)
+    for t in range(len(x)):
+        s = np.minimum(cap, np.maximum(0.0, s + x[t]))
+        out[t] = s
+    return out
+
+
+def cusum(z, cov, k=CUSUM_K, cols=False, cap=None):
     """The largest two-sided CUSUM statistic over the outputs, per sample (T). For each output:
     S+ = max(0, S+ + z - k) and S- = max(0, S- - z - k), from 0 at the start of the run. A sample
     outside the training range, or with no finite residual, adds nothing: the sums hold. Computed as
-    the cumulative sum less its running minimum (the Lindley form of the same recursion)."""
+    the cumulative sum less its running minimum (the Lindley form of the same recursion).
+    cap (off by default, audit E-1): each sum holds at this value, so that after the cause is gone
+    the alarm goes off in about cap / k samples and not after as long as the fault lasted."""
     cov = np.asarray(cov, bool)
     z = np.asarray(z, float).reshape(len(cov), -1)
     if z.shape[1] == 0:
         return np.zeros((len(cov), 0)) if cols else np.zeros(len(cov))
     ok = cov[:, None] & np.isfinite(z)
     x = np.concatenate([np.where(ok, z - k, 0.0), np.where(ok, -z - k, 0.0)], axis=1)
+    if cap is not None:
+        s = _capped(x, cap)
+        return s if cols else s.max(axis=1)
     c = np.cumsum(x, axis=0)
     s = c - np.minimum.accumulate(np.minimum(c, 0.0), axis=0)
     return s if cols else s.max(axis=1)
 
 
-def cusum_up(u, cov, k, cols=False):
+def cusum_up(u, cov, k, cols=False, cap=None):
     """The largest one-sided (upward) CUSUM over the outputs, per sample: S = max(0, S + u - k).
     Samples outside the training range, or not finite, hold the sums."""
     cov = np.asarray(cov, bool)
@@ -1014,6 +1056,9 @@ def cusum_up(u, cov, k, cols=False):
     if u.shape[1] == 0:
         return np.zeros((len(cov), 0)) if cols else np.zeros(len(cov))
     ok = cov[:, None] & np.isfinite(u)
+    if cap is not None:
+        s = _capped(np.where(ok, u - k, 0.0), cap)
+        return s if cols else s.max(axis=1)
     c = np.cumsum(np.where(ok, u - k, 0.0), axis=0)
     s = c - np.minimum.accumulate(np.minimum(c, 0.0), axis=0)
     return s if cols else s.max(axis=1)
@@ -1127,8 +1172,17 @@ def first_alarm(alarm, start):
     return int(idx[0]) + start if len(idx) else None
 
 
+def first_rise(alarm, start):
+    """The first sample at or after `start` at which the alarm goes on (off at the sample before it): a
+    new alarm. An alarm that is on at `start` from before is not one (audit E-3)."""
+    a = np.asarray(alarm, bool)
+    new = a & ~np.concatenate([[False], a[:-1]])
+    idx = np.flatnonzero(new[start:])
+    return int(idx[0]) + start if len(idx) else None
+
+
 def node_job(name, doc, fit, calib, scored, rule=DEFAULT_RULE, alpha=None, limit="conformal",
-             onsets=None, clip=None, confirm_s=0.0, keep=False, cmd_delta=True, spike=False):
+             onsets=None, clip=None, confirm_s=0.0, keep=False, cmd_delta=True, spike=False, cap=None):
     """One node in a worker process: train it, then its alarms and coverage on every scored run
     ({key: view path} -> {key: (alarm, covered)}), and what the report needs of the model. fit and
     calib: [(seed, view path)]. The node loads only its own tags, and a scored run only while it
@@ -1141,6 +1195,7 @@ def node_job(name, doc, fit, calib, scored, rule=DEFAULT_RULE, alpha=None, limit
     nd.confirm_s = confirm_s
     nd.cmd_delta = cmd_delta
     nd.spike = spike
+    nd.cap = cap                        # only the alarms read it: the limits come from the sums with no cap
     nd = nd.train([(sd, load_view(p, tags)) for sd, p in fit],
                                      [(sd, load_view(p, tags)) for sd, p in calib])
     alarms, cps, events = {}, {}, {}
@@ -1261,10 +1316,22 @@ def score_fault(al, info, asset=None, cps=None, reach=None):
     pre = sum(episodes(a[:io]) for a in al.values())
     rec = dict(info, pre_alarms=pre, alarmed=sorted(hit, key=hit.get))
     root = info["root"]
+    # the same counts from new alarms only (audit E-3): a machine whose alarm was already on at the onset
+    # counts in `hit` at the onset sample; `rise` takes the first time its alarm goes on after the onset
+    rise = {}
+    for n, a in al.items():
+        i = first_rise(a, io)
+        m = asset.get(n, n)
+        if i is not None and (m not in rise or i < rise[m]):
+            rise[m] = i
+    rec["on_at_onset"] = sorted({asset.get(n, n) for n, a in al.items() if 0 < io < len(a) and a[io] and a[io - 1]})
     if info["control"]:
         rec["false_nodes"] = len(hit)
+        rec["false_nodes_new"] = len(rise)
         return rec
     rec["detected"] = root in hit
+    rec["detected_new"] = root in rise
+    rec["delay_new_s"] = (rise[root] - io) * SAMPLE_S if root in rise else None
     rec["delay_s"] = (hit[root] - io) * SAMPLE_S if root in hit else None
     # from the first time the root machine changed what it does after the onset (a fault in a press
     # that stands idle does not act until the press moves); negative: it alarmed before that
@@ -1341,6 +1408,9 @@ def parser():
                     help="how the limit comes from the calibration-day maxima (cusum_limit)")
     ap.add_argument("--clip", type=float, default=None,
                     help="robust CUSUM: cap |z| at this value before it enters a sum (default: no cap)")
+    ap.add_argument("--cap", type=float, default=None,
+                    help="hold each CUSUM sum at this multiple of its limit, for example 2 (default: no limit on a "
+                         "sum). The alarm then goes off soon after the cause is gone (audit E-1)")
     ap.add_argument("--confirm", type=float, default=0.0,
                     help="an alarm counts once it has lasted this many seconds (default 0: at once)")
     ap.add_argument("--no-feedback-rule", action="store_true",
@@ -1432,7 +1502,7 @@ def main(argv=None):
         futs = {}
         for name, doc in w.items():
             futs[ex.submit(node_job, name, doc, fit, calib, scored, a.rule, a.alpha, a.limit, onsets, a.clip,
-                           a.confirm, a.save_models, a.cmd_delta, a.spike)] = name
+                           a.confirm, a.save_models, a.cmd_delta, a.spike, a.cap)] = name
         for f in cf.as_completed(futs):
             fitted[futs[f]] = f.result()
             print(f"trained and scored {futs[f]}: {fitted[futs[f]]['weights']} weights, "
@@ -1442,7 +1512,7 @@ def main(argv=None):
                        "hidden": list(HIDDEN), "factory_seed": FACTORY_SEED, "instruments": INSTRUMENTS,
                        "no_added_loop_inputs": a.no_added_loop_inputs, "alpha": a.alpha, "limit": a.limit, "clip": a.clip,
                        "feedback_rule": not a.no_feedback_rule, "confirm_s": a.confirm, "var_steady_s": VAR_STEADY_S,
-                       "cmd_delta": a.cmd_delta, "spike": a.spike,
+                       "cmd_delta": a.cmd_delta, "spike": a.spike, "cap": a.cap,
                        "root_rule": a.root,
                        "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")},
               "nodes": {}, "faults": {}}
@@ -1478,6 +1548,14 @@ def main(argv=None):
             report.setdefault("pairs", {}).setdefault(sp, []).append(
                 score_pair(al, info, {n: d.get("asset", n) for n, d in w.items()}, reach,
                            {name: fitted[name]["events"].get((sp, "pair", sd), []) for name in w}))
+    # the baseline of the controls (audit E-4): the share of the split's normal runs with a new alarm of
+    # any machine in the same window (from the control's onset to the end of the run)
+    for sp in splits:
+        normals = [[fitted[name]["alarms"][(sp, "normal", sd)][0] for name in w] for sd, _, _ in data.get((sp, "normal"), [])]
+        for rec in report["faults"].get(sp, []):
+            if rec.get("control") and normals:
+                io = int(rec["onset_s"] / SAMPLE_S)
+                rec["baseline_new"] = float(np.mean([any(first_rise(a, io) is not None for a in nr) for nr in normals]))
     report["meta"]["wall_s"] = round(time.time() - t0)
     md = report_md(report, a)
     out = os.path.join(a.out, datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-nodes")
@@ -1536,8 +1614,9 @@ def report_md(report, a):
         L += ["", "## Faults (severity uniform in 0.05 to 1 of the range rule, fault_ranges.py)", "",
               "| Split | Fault | Root | Detected on the root (95 % CI) | Root alarmed first | Root named (counterfactual, "
               "the engine's rule) | Graph rule (120 s, cross-check) | Delay median (s) "
-              "| From the root's first activity, median (s) | Nodes alarmed, median | Alarms before onset |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| From the root's first activity, median (s) | Nodes alarmed, median | Alarms before onset "
+              "| Found by a new alarm after the onset | Normal runs with a new alarm in the same window |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for sp in splits:
             recs = report["faults"].get(sp, [])
             for fid in sorted({r["fid"] for r in recs}, key=lambda x: int(x[1:])):
@@ -1548,8 +1627,12 @@ def report_md(report, a):
                 if rs[0]["control"]:
                     k = sum(1 for r in rs if r["false_nodes"])
                     lo, hi = wilson(k, n)
+                    kn = sum(1 for r in rs if r.get("false_nodes_new")) if any("false_nodes_new" in r for r in rs) else None
+                    base = [r["baseline_new"] for r in rs if r.get("baseline_new") is not None]
                     L.append(f"| {sp} | {fid} (control) | none | false alarms in {k} / {n} runs "
-                             f"({100 * lo:.0f} to {100 * hi:.0f} %) | - | - | - | - | - | {nal} | {pre} |")
+                             f"({100 * lo:.0f} to {100 * hi:.0f} %) | - | - | - | - | - | {nal} | {pre} | "
+                             f"{'-' if kn is None else f'{kn} / {n} runs'} | "
+                             f"{f'{100 * sum(base) / len(base):.0f} %' if base else '-'} |")
                     continue
                 k = sum(r["detected"] for r in rs)
                 t1 = sum(r["top1"] for r in rs)
@@ -1560,8 +1643,9 @@ def report_md(report, a):
                 dm = f"{d[len(d) // 2]:.0f}" if d else "-"
                 da = sorted(r["delay_active_s"] for r in rs if r["detected"] and r.get("delay_active_s") is not None)
                 dam = f"{da[len(da) // 2]:.0f}" if da else "-"
+                new = f"{sum(bool(r.get('detected_new')) for r in rs)} / {n}" if any("detected_new" in r for r in rs) else "-"
                 L.append(f"| {sp} | {fid} | {rs[0]['root']} | {k} / {n} ({100 * lo:.0f} to {100 * hi:.0f} %) | "
-                         f"{t1} / {n} | {tf} | {tc} / {n} | {dm} | {dam} | {nal} | {pre} |")
+                         f"{t1} / {n} | {tf} | {tc} / {n} | {dm} | {dam} | {nal} | {pre} | {new} | - |")
     if report.get("pairs"):
         L += ["", "## Fault pairs (ideas.md 11.10: a pair passes only if the engine names every real root)", "",
               "| Split | Pair | Runs | Every root detected | Passed (every root named) | Machines named, median |",

@@ -843,3 +843,62 @@ def test_spike_statistic_and_judged_samples():
     assert N.spike_stat(np.zeros((3, 0))).tolist() == [0.0, 0.0, 0.0]
     cov = np.array([False, True, False, False, True, True, False])
     assert N.spike_judged(cov).tolist() == [False, True, True, False, True, True, True]
+
+
+def test_a_latched_alarm_at_the_onset_is_not_a_new_alarm():
+    """Audit E-3: an alarm that is on at the onset from before counts in the old columns (delay 0) and
+    not in the new ones, which take the first time an alarm goes on after the onset."""
+    z = np.zeros(20, bool)
+    al = {"c": z.copy(), "t": z.copy()}
+    al["c"][2:9] = True                     # on from before the onset (sample 5), off at 9
+    al["t"][12:] = True
+    amap = {"c": "c", "t": "t"}
+    rec = N.score_fault(al, {"onset_s": 5.0, "root": "c", "control": False}, amap)
+    assert rec["detected"] and rec["delay_s"] == 0.0
+    assert not rec["detected_new"] and rec["delay_new_s"] is None and rec["on_at_onset"] == ["c"]
+    al["c"][15:] = True                     # and it goes on again later: a new alarm
+    rec = N.score_fault(al, {"onset_s": 5.0, "root": "c", "control": False}, amap)
+    assert rec["detected_new"] and rec["delay_new_s"] == 10.0
+    ctl = N.score_fault(al, {"onset_s": 5.0, "root": "", "control": True}, amap)
+    assert ctl["false_nodes"] == 2 and ctl["false_nodes_new"] == 2
+    assert N.first_rise(al["c"], 0) == 2 and N.first_rise(al["c"], 3) == 15 and N.first_rise(z, 0) is None
+
+
+def test_capped_cusum_equals_its_recursion_and_the_default_is_unchanged():
+    """Audit E-1: with a cap each sum is min(cap, max(0, S + x)); with no cap the cumulative form."""
+    rng = np.random.default_rng(4)
+    z = rng.normal(0.3, 1.0, (400, 2))
+    z[50:60] = np.nan
+    cov = rng.random(400) > 0.05
+    k, cap = np.array([0.5, 0.7]), 6.0
+    got = N.cusum(z, cov, k, cols=True, cap=cap)
+    s, exp = np.zeros(4), []
+    for t in range(400):
+        ok = cov[t] & np.isfinite(z[t])
+        x = np.concatenate([np.where(ok, z[t] - k, 0.0), np.where(ok, -z[t] - k, 0.0)])
+        s = np.minimum(cap, np.maximum(0.0, s + x))
+        exp.append(s)
+    assert np.array_equal(got, np.array(exp)) and got.max() == cap
+    free = N.cusum(z, cov, k, cols=True)
+    assert free.max() > cap and np.array_equal(free, N.cusum(z, cov, k, cols=True, cap=None))
+    u = rng.normal(0.2, 1.0, (400, 2))
+    assert N.cusum_up(u, cov, 0.1, cols=True, cap=3.0).max() == 3.0
+
+
+def test_cache_key_does_not_depend_on_line_endings(tmp_path, monkeypatch):
+    """Audit P-19: two checkouts of one commit, one with LF and one with CRLF, have one key."""
+    text = "A = 1\nB = 2\n"
+    keys = []
+    for name, eol in (("lf", "\n"), ("crlf", "\r\n")):
+        mdir = tmp_path / name / "plant" / "model"
+        mdir.mkdir(parents=True)
+        for f in ("a.py", "data.json", "instruments.py", "wiring.py"):
+            (mdir / f).write_bytes(text.replace("\n", eol).encode())
+        monkeypatch.setattr(N, "ROOT", str(tmp_path / name))
+        monkeypatch.setattr(N, "_VERSION", [])
+        keys.append((N.plant_version(), N.view_version()))
+    assert keys[0] == keys[1]
+    (tmp_path / "lf" / "plant" / "model" / "a.py").write_bytes(b"A = 1\nB = 3\n")   # a real change
+    monkeypatch.setattr(N, "ROOT", str(tmp_path / "lf"))
+    monkeypatch.setattr(N, "_VERSION", [])
+    assert N.plant_version() != keys[0][0]

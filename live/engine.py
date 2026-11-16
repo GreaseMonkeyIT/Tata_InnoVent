@@ -61,6 +61,8 @@ class StreamNode:
         self.var = nd.rule == "cusumkv"
         self.spike = bool(getattr(nd, "spike", False))          # the spike rule (eval/nodes.py; older nodes have none)
         self.w = int(N.VAR_WIN_S / N.SAMPLE_S)
+        self.cap = getattr(nd, "cap", None)                      # each sum holds at cap x its limit (None: no limit)
+        self.recover = int(max(nd.model.taus) / N.SAMPLE_S)      # the longest recovery after a gap (gap_ok)
         self.reset(0)
 
     def reset(self, lead):
@@ -86,6 +88,9 @@ class StreamNode:
         self.alarm = self.cover = False
         self.z = None
         self.prev = {}                                    # the last value of each command that enters as a change
+        # the gap rule (twin/node_model.py fill_gaps, gap_ok): the last good value of each input, the
+        # length of the gap that runs now, and the sample from which the node judges again
+        self.last_u, self.gap, self.ok_from = None, 0, 0
 
     def _uy(self, s):
         nd = self.nd
@@ -112,8 +117,26 @@ class StreamNode:
         """Take one sample {tag: value}. Returns the alarm (None during the lead)."""
         nd, m = self.nd, self.nd.model
         u, y = self._uy(s)
+        # the gap rule: a missing input holds its last good value in the filters (an input with no good
+        # value yet starts its filters at its first one), and the node does not judge the samples of the
+        # gap, nor as many after it (at most the longest filter time constant)
+        fin = np.isfinite(u)
+        if self.last_u is None:
+            self.last_u = np.full(len(u), np.nan)
+        u = np.where(fin, u, self.last_u)
+        self.last_u = u
+        if fin.all():
+            if self.gap:
+                self.ok_from = max(self.ok_from, self.k + min(self.gap, self.recover))
+                self.gap = 0
+        else:
+            self.gap += 1
+        gap_ok = fin.all() and self.k >= self.ok_from
         if self.y is None:
             self.y = np.repeat(u[:, None], len(self.a), axis=1)      # the filters start at the first sample
+        new = np.isnan(self.y[:, 0]) & np.isfinite(u)
+        if new.any():
+            self.y[new] = u[new, None]                                # the first good value of an input
         self.y = self.a[None, :] * self.y + (1.0 - self.a)[None, :] * u[:, None]
         self.k += 1
         if self.k <= self.lead:
@@ -122,7 +145,7 @@ class StreamNode:
         self.crossings = []
         x = np.concatenate([u, self.y.ravel()])[None, :]             # inputs, then each input's filters
         res = y - m._predict_x(x)[0]
-        cov = bool(m._covered_x(x, 0.10)[0])
+        cov = bool(m._covered_x(x, 0.10)[0]) and gap_ok
         g = -1
         if nd.state_cmd is not None:
             v = s.get(nd.state_cmd)
@@ -132,9 +155,13 @@ class StreamNode:
         self.z, self.cover = z, cov
         # the CUSUM on the mean (eval/nodes.py cusum): cumulative sum less its running minimum
         ok = cov & np.isfinite(z)
-        self.c = self.c + np.concatenate([np.where(ok, z - nd.k, 0.0), np.where(ok, -z - nd.k, 0.0)])
-        self.mn = np.minimum(self.mn, np.minimum(self.c, 0.0))
-        self.s_m = self.c - self.mn
+        xm = np.concatenate([np.where(ok, z - nd.k, 0.0), np.where(ok, -z - nd.k, 0.0)])
+        if self.cap:                                    # a limit on each sum (eval/nodes.py _capped)
+            self.s_m = np.minimum(self.cap * nd.h, np.maximum(0.0, self.s_m + xm))
+        else:
+            self.c = self.c + xm
+            self.mn = np.minimum(self.mn, np.minimum(self.c, 0.0))
+            self.s_m = self.c - self.mn
         sm = self.s_m.max() if self.s_m.size else 0.0
         self.on_m = True if sm > nd.h else (False if sm <= 0.0 else self.on_m)
         self._track(0, self.s_m, nd.h)
@@ -153,9 +180,13 @@ class StreamNode:
             if self._steady_masked(g):
                 uv[:] = np.nan
             okv = cov & np.isfinite(uv)
-            self.cv = self.cv + np.where(okv, uv - nd.kv, 0.0)
-            self.mv = np.minimum(self.mv, np.minimum(self.cv, 0.0))
-            self.s_v = self.cv - self.mv
+            xv_ = np.where(okv, uv - nd.kv, 0.0)
+            if self.cap:
+                self.s_v = np.minimum(self.cap * nd.hv, np.maximum(0.0, self.s_v + xv_))
+            else:
+                self.cv = self.cv + xv_
+                self.mv = np.minimum(self.mv, np.minimum(self.cv, 0.0))
+                self.s_v = self.cv - self.mv
             sv = self.s_v.max() if self.s_v.size else 0.0
             self.on_v = True if sv > nd.hv else (False if sv <= 0.0 else self.on_v)
             self._track(1, self.s_v, nd.hv)
@@ -231,6 +262,7 @@ class Engine:
         # of it with an alarm or a crossing in the POST_S before that change, opens its own incident
         # (the onset-free form of eval/nodes.py score_pair: a second fault on a machine already in alarm).
         self.second_roots = second_roots
+        self._cf = {"nodes": nodes, "w": w, "tnodes": nodes, "twin": None}     # the counterfactual's context
         self.start(0)
 
     def start(self, lead):
@@ -391,10 +423,9 @@ class Engine:
 
     def counterfactual(self, t0, targets):
         """eval/cf.py on the kept samples: the suspect whose reset removes the most trouble at the targets."""
-        CF._CTX.update(nodes=self.nodes, w=self.w, tnodes=self.nodes)
-        CF._CTX.setdefault("twin", None)
         run, off = self.run_so_far()
-        win = CF.window_terms(run, t0 - off)          # a window that starts before the kept samples is cut, as in a batch run
+        # the engine's own context and twin: never the twin of other models in the same process
+        win = CF.window_terms(run, t0 - off, ctx=self._cf)     # a window that starts before the kept samples is cut, as in a batch run
         sc = CF.target_scores(win, self.sig2, targets, self.asset)
         best = max(sc, key=sc.get) if sc and max(sc.values()) > 0 else None
         return best, dict(sorted(sc.items(), key=lambda kv: -kv[1])[:5])

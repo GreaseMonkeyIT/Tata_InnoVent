@@ -253,3 +253,10 @@ DoWhy samples at random, so a second run can move its counts by about 1.
 Adopted (operator, 2026-10-19): the counterfactual is the engine's root of a single fault
 (`eval/nodes.py --root cf`, the default). The graph rule is the fallback, the cross-check and the
 rule for fault pairs.
+
+## Changes of 2026-11-16 (the audit of the overhaul)
+
+- **The gap rule.** `fill_gaps` and `gap_ok` in `node_model.py`: a missing input sample holds the last
+  good value, and the model does not judge the gap and its recovery (`eval/README.md` has the rule).
+  The block scan `_scan` therefore never gets a value that is not finite.
+- **A constant feature** gets the scale 1 in `NodeModel.fit` (`CONST_SCALE`).

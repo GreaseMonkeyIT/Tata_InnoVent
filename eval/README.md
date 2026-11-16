@@ -262,6 +262,7 @@ Switches for experiments (LOG-118).
 | `--limit` | `conformal` (default), `gumbel` | `gumbel`: the limit from a Gumbel fit to the day maxima |
 | `--clip` | none (default) | robust CUSUM: \|z\| is capped at this value before it enters a sum |
 | `--confirm` | 0 (default) | an alarm counts once it has lasted this many seconds |
+| `--cap` | none (default) | each CUSUM sum holds at this multiple of its limit, for example 2. The alarm then goes off soon after the cause is gone. With no cap a sum has no upper limit (2026-11-16, not measured yet) |
 | `--cmd-delta` | on (default since 2026-10-28) | a PLC counter among a node's commands also enters as its change since the last sample, and a step down counts as a reset (LOG-128); the switch stays so that older command lines run |
 | `--no-cmd-delta` | off (default) | leave the counter changes out, as before 2026-10-28 |
 | `--spike` | off (default) | the spike rule: one sample whose largest \|z\| passes a limit per node from the calibration days alarms; outside the training range only the first sample counts (2026-10-28) |
@@ -419,3 +420,50 @@ forge cannot install it (Python 3.14: only DoWhy 0.8 from wheels).
   additive noise per node on the 24 fit days, one sample every 30 s.
 
 Results (`eval/results/<UTC time>-dowhy-<part>/`): `twin/README.md` and LOG-124.
+
+## Changes of 2026-11-16 (the audit of the overhaul)
+
+**A missing input (the gap rule).** A sample of an input that is not a finite number takes the last
+good value of that input in the model's filters. The values before the first good one take that first
+value. The node does not judge the samples of the gap, and it does not judge as many samples after the
+gap, at most the longest filter time constant (2 h). After that it judges again. Before this rule one
+missing sample stayed in the filters to the end of the run. The rule is in `twin/node_model.py`
+(`fill_gaps`, `gap_ok`) and is the same in the stream (`live/engine.py`). A run with no missing input
+gives the numbers it gave before.
+
+**A limit on the sums (`--cap`, off by default).** With no limit, a strong fault builds a sum that
+takes hours to fall back to 0 after the fault ends, and the alarm stays on for that time. A campaign
+does not show this, because a fault stays on to the end of its run. `--cap 2` holds each sum at 2 x
+its limit. The limits themselves still come from the sums with no cap. To measure it: a campaign with
+`--cap 2` against the same campaign without it, on the tuning split, then on the validation split.
+
+**New alarms after the onset.** An alarm that is already on at the onset counted as the first alarm of
+the fault. The report keeps those columns and adds two. "Found by a new alarm after the onset" counts
+a fault only when an alarm of its root machine goes on after the onset (`detected_new`,
+`delay_new_s` in `report.json`; `on_at_onset` lists the machines that were in alarm at the onset). For
+a control, "Normal runs with a new alarm in the same window" is the share of the split's normal runs
+in which some machine starts to alarm between that onset and the end of the run (`baseline_new`). The
+effect of a control is its rate less this baseline.
+
+**A constant feature.** A feature that is constant in the fit days (a state that only the limit days
+have) gets the scale 1 in the model, not 1e-9. `VISR_CONST_SCALE=0` gives the old scale back, to
+compare two scores.
+
+**Blind faults.** `python -m eval.blind` draws faults from the physical parameters of the plant models
+and not from the registry, with placebos for a chance baseline. Its module text has the rules.
+
+**The plant fixes (branch `audit-fixes`, second part).** `plant/model/README.md` has the list
+("Changes of 2026-11-16"). They change the plant output, so the cache key changes and every campaign
+needs a new simulation. Three of them change what a score means:
+
+- A latched protection state is reset by an operator after its cause is gone. A short event no longer
+  takes a machine out to the end of the run.
+- The conveyor jam (F3) acts through the motor model. The stall current is the motor's own.
+- An F15 run is the normal day with only the plate strength changed.
+
+`record` stops with an error when the documents name a tag that the plant does not give. Before, such
+a tag was a column with no values.
+
+**The cache key and line endings.** `plant_version` and `view_version` read the model files with the
+line endings made equal (CRLF read as LF). Two checkouts of one commit now have one key, whatever the
+line endings on disk.
