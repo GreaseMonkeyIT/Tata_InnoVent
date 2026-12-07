@@ -25,6 +25,8 @@
 # Restore a backup: scale deploy/correlation-engine to 0, start a pod like the one in step 4, extract
 # the tar into /var/lib/skn/memory, delete the pod, then scale the engine to 1.
 set -uo pipefail
+# audit DP-1: the overhaul tree never acts on the main stack (see ../.visr-overhaul)
+[ -f "$(cd "$(dirname "$0")/.." && pwd)/.visr-overhaul" ] && { echo "$(basename "$0"): refused in the overhaul tree: it would act on the main stack (.visr-overhaul, audit DP-1). Run it from the main folder." >&2; exit 3; }
 export KUBECONFIG="$HOME/.kube/config"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO" || exit 1

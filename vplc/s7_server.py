@@ -9,8 +9,10 @@ DB1 of 400 bytes, and keeps it in step with the runtime image:
   bytes 144..271  %QW0..63  INT big-endian, word n at byte 144 + 2n
   bytes 272..399  %MW0..63  INT big-endian, word n at byte 272 + 2n
 
-A client write to bytes 272..399 queues those words for the next scan. A write to any other byte
-lands in the buffer, adds 1 to denied_writes, and the next publish overwrites it.
+A client write to bytes 282..399 (%MW5..63) queues those words for the next scan. A write to any
+other byte, the system words %MW0..4 (bytes 272..281) included, lands in the buffer, adds 1 to
+denied_writes, and the next publish overwrites it (system words: audit PL-3, 2026-12-05; the runtime
+drops them in queue_mw).
 
 The snap7 server has no write callback, so VplcS7Server overrides its internal write method. The
 pin to python-snap7 3.1.2 keeps that stable. The subclass also removes behavior that would not be
@@ -26,7 +28,7 @@ import snap7
 from snap7.datatypes import S7Area
 from snap7.type import SrvArea
 
-from image import N_WORDS
+from image import N_WORDS, SYSTEM_WORDS
 
 DB_NUMBER = 1
 DB_SIZE = 400
@@ -85,6 +87,9 @@ class VplcS7Server(snap7.Server):
                     words[n] = struct.unpack_from(">h", buf, b)[0]
             if words:
                 self.rt.queue_mw(words)
+            if any(n < SYSTEM_WORDS for n in words):
+                # put the runtime's system words back at once, so no reader sees the client's bytes
+                struct.pack_into(f">{SYSTEM_WORDS}h", buf, MW_OFF, *self.rt.read("MW", 0, SYSTEM_WORDS))
             if start < MW_OFF:
                 self.rt.count_denied()
         return True

@@ -105,41 +105,96 @@ export function mockVerdict(tRel, on) {
   };
 }
 // ── the engine's verdict (live mode): live/engine_service.py GET /state ──────────────────────────
-// The newest open incident with a named root. Its candidates and victims are the affected stations.
-// "recovering" while none of its machines alarms, "steady" with no open incident. The strength is the
-// share of the root's counterfactual score in the two best scores (1: one clear suspect), 0.5 when the
-// graph rule named the root alone.
-export function liveVerdict(state, rep) {
-  const open = (state?.open || []).filter((i) => i.named);
-  if (!open.length) return { state: "steady", since: null };
-  // Which incident the verdict shows when more than one is open: of the incidents with a machine in alarm
-  // now, the one that opened first (the cause that came first); with none in alarm, the newest. The others
-  // are counted in the text and stand in the event log. Before, the newest incident always won, so a false
-  // alarm that opened after a fault hid the fault.
+// "steady" only when the engine answers, is current and has no machine in alarm and no open incident.
+// Before that, in this order (audit CO-1, 2026-12-05: each of these showed "All stations normal"):
+//   "noplant"    no new plant rows for PLANT_STALE_S (the plant service stopped or hangs; audit CO-2)
+//   "nodata"     no answer from the engine, or the last answer is older than STALE_S
+//   "error"      the engine service reports an error (it stopped reading the plant)
+//   "warming"    the engine has not scored its first sample yet
+//   "behind"     the engine is more than BEHIND_S of plant time behind the plant, with nothing open
+//   "unnamed"    machines are in alarm, and the engine has not named a root yet (up to 120 s)
+// Then the incident with a named root (below). Its candidates and victims are the affected stations.
+// "recovering" while none of its machines alarms. The strength is the share of the root's
+// counterfactual score in the two best scores (1: one clear suspect), 0.5 when the graph rule named the
+// root alone. A tie ("a,b") shows every candidate.
+export const STALE_S = 10;          // project choice: five missed polls of the 2 s engine poll
+export const BEHIND_S = 60;         // project choice: one minute of plant time
+export const PLANT_STALE_S = 15;    // project choice: about seven missed plant rows (one per 2 s) (audit CO-2)
+
+function engineProblem(state, ageS, plantAgeS) {
+  if (plantAgeS != null && plantAgeS > PLANT_STALE_S) {
+    return { state: "noplant", title: "No verdict: no new plant data",
+      text: `The live plant has sent no new data for ${Math.round(plantAgeS)} s. The floor shows the last values received.` };
+  }
+  if (!state || ageS == null || ageS > STALE_S) {
+    return { state: "nodata", title: "No verdict: the engine does not answer",
+      text: state ? `The last answer of the engine is ${Math.round(ageS)} s old. The plant state is not known to the engine.`
+        : "The console gets no answer from the engine. The plant state is not known to the engine." };
+  }
+  if (state.error) return { state: "error", title: "No verdict: the engine stopped", text: `The engine service reports an error: ${state.error}` };
+  if (state.warming) return { state: "warming", title: "No verdict yet: the engine warms up", text: "The engine has not scored its first sample yet." };
+  return null;
+}
+
+export function liveVerdict(state, rep, ageS = 0, plantAgeS = null) {
+  const bad = engineProblem(state, ageS, plantAgeS);
+  if (bad) return { ...bad, since: null, affected: [] };
+  const inAlarmNow = state.machines_in_alarm || [];
+  const openAll = state.open || [];
+  const open = openAll.filter((i) => i.named);
+  const lag = state.lag_s != null && state.lag_s > BEHIND_S ? state.lag_s : null;
+  const lagText = lag ? ` The engine is ${Math.round(lag)} s of plant time behind the plant.` : "";
+  if (!open.length) {
+    if (inAlarmNow.length || openAll.length) {
+      const first = openAll.reduce((a, b) => (a && a.t0_plant <= b.t0_plant ? a : b), null);
+      return { state: "unnamed", title: "Root cause pending", affected: [...inAlarmNow],
+        opened: first ? first.t0_plant - rep.t0 : null, since: null,
+        text: `In alarm: ${inAlarmNow.join(", ") || "none now"}.${lagText}`,
+        affectedWhat: "In alarm" };
+    }
+    if (lag) return { state: "behind", title: "No current verdict: the engine is behind", since: null, affected: [], text: lagText.trim() };
+    return { state: "steady", since: null };
+  }
+  // More than one incident can be open (2026-12-06, audit C-1): the console shows every one of them. The
+  // primary incident leads the verdict: of the incidents with a machine in alarm now, the one that opened
+  // first (the cause that came first); with none in alarm, the newest. The others follow, newest first, each
+  // with its root, path, first action and its own alarm item, so a new incident never hides behind an older
+  // one, and a later false alarm never hides an earlier fault. Before, the others were only a count in the
+  // text ("see the event log"), and their roots had no alarm item.
   const inAlarm = new Set(state.machines_in_alarm || []);
   const membersOf = (i) => [...Object.keys(i.hit || {}), ...Object.keys(i.victims || {})];
   const live = open.filter((i) => membersOf(i).some((m) => inAlarm.has(m)));
   const inc = live.length ? live.reduce((a, b) => (b.t0_plant < a.t0_plant ? b : a))
     : open.reduce((a, b) => (b.t0_plant > a.t0_plant ? b : a));
-  const others = open.length - 1;
-  const more = others > 0 ? ` ${others} more incident${others > 1 ? "s are" : " is"} open: see the event log.` : "";
-  const root = String(inc.named).split(",")[0];
-  const members = membersOf(inc);
-  const affected = [...new Set(members)].filter((m) => m !== root);
-  const sc = Object.values(inc.cf_scores || {}).sort((a, b) => b - a);
-  const strength = inc.named_cf && sc.length ? sc[0] / (sc[0] + (sc[1] > 0 ? sc[1] : 0)) : 0.5;
-  const list = affected.length ? affected.join(", ") : null;
-  const how = inc.named_cf
-    ? `In the twin, ${root} set back to its learned normal removes the most deviation from the machines in alarm${list ? ` (${list})` : ""}.`
-    : `${root} alarmed first, upstream of the other machines in alarm${list ? ` (${list})` : ""} in the plant documents.`;
+  const describe = (i) => {
+    const candidates = String(i.named).split(",").map((x) => x.trim()).filter(Boolean);
+    const root = candidates[0];
+    const members = membersOf(i);
+    const affected = [...new Set(members)].filter((m) => !candidates.includes(m));
+    const sc = Object.values(i.cf_scores || {}).sort((a, b) => b - a);
+    const strength = i.named_cf && sc.length ? sc[0] / (sc[0] + (sc[1] > 0 ? sc[1] : 0)) : 0.5;
+    const list = affected.length ? affected.join(", ") : null;
+    const tie = candidates.length > 1 ? ` The engine cannot choose between ${candidates.join(" and ")}: check each of them.` : "";
+    const how = i.named_cf
+      ? `In the twin, ${root} set back to its learned normal removes the most deviation from the machines in alarm${list ? ` (${list})` : ""}.`
+      : `${root} alarmed first, upstream of the other machines in alarm${list ? ` (${list})` : ""} in the plant documents.`;
+    return {
+      id: i.id, state: members.some((m) => inAlarm.has(m)) ? "incident" : "recovering",
+      opened: i.t0_plant - rep.t0, root, candidates, medium: VITAL[root]?.label ?? "", affected, strength,
+      text: `The engine names ${candidates.join(" or ")} as the root cause. ${how}${tie}`,
+      todo: `Check ${candidates.join(" and ")} first${list ? `; ${list} react to it` : ""}.`,
+      rootWhat: "Root cause",
+      affectedWhat: `Affected by ${root}`,
+    };
+  };
+  const primary = describe(inc);
+  const others = open.filter((i) => i !== inc).sort((a, b) => b.t0_plant - a.t0_plant).map(describe);
+  const more = others.length ? ` ${others.length} more incident${others.length > 1 ? "s are" : " is"} open: listed below.` : "";
+  const newest = [primary, ...others].reduce((a, b) => (b.opened > a.opened ? b : a));
   return {
-    state: members.some((m) => inAlarm.has(m)) ? "incident" : "recovering",
-    opened: inc.t0_plant - rep.t0, root, medium: VITAL[root]?.label ?? "", affected, strength, others,
-    text: `The engine names ${root} as the root cause. ${how}${more}`,
-    recoverText: `The machines of this incident no longer alarm. It closes after 10 min without an alarm.`,
-    todo: `Check ${root} first${list ? `; ${list} react to it` : ""}.`,
-    rootWhat: inc.named_cf ? "Root cause, named by the engine (counterfactual)" : "Root cause, named by the engine (graph rule)",
-    affectedWhat: `In alarm in the incident of ${root}`,
+    ...primary, others, incidents: [primary, ...others], newest,
+    text: `${primary.text}${more}${lagText}`,
+    recoverText: `The machines of this incident no longer alarm. It closes after 10 min without an alarm.${more}${lagText}`,
   };
 }
 
@@ -170,6 +225,10 @@ export function applyOverlay(snap, tRel, on) {
 }
 
 // ── display bands from the recording: a wide percentile band, not an engine verdict ─────────────
+// Replay: the recording (plant/floor/replay.py) has no fault, and the mock incident is an overlay that
+// applyOverlay adds after the bands, so no fault period is in them (audit CO-9, 2026-12-05). Live: the
+// bands come from the rows held when the model is made. A fault that the operator added before that
+// time is in them; the console does not know the fault log, by design.
 export function makeBands(rep) {
   const out = {};
   for (const tag of BAND_TAGS) {
@@ -266,7 +325,11 @@ export function createModel(rep, { mock = true } = {}) {
       if (key !== logKey) { log = [...buildEventLog(rep, mock), ...incidentLog(incidents)].sort((a, b) => a.t - b.t); logKey = key; }
       const verdict = given || mockVerdict(tRel, mock);
       const roles = {};
-      if (verdict.state === "incident") { roles[verdict.root] = "root"; for (const a of verdict.affected) roles[a] = "affected"; }
+      // every open incident (liveVerdict: verdict.incidents; the mock verdict has one)
+      const incs = verdict.incidents || (verdict.state === "incident" || verdict.state === "recovering" ? [verdict] : []);
+      for (const x of incs) if (x.state === "incident") for (const a of x.affected) roles[a] ??= "affected";
+      for (const x of incs) if (x.state === "incident") for (const r of x.candidates || [x.root]) roles[r] = "root";
+      if (verdict.state === "unnamed") for (const a of verdict.affected) roles[a] = "affected";
       const stations = {};
       for (const a of AREAS) for (const n of a.stations) stations[n] = station(n, snap, roles);
       // attention: active causes per station
@@ -277,10 +340,13 @@ export function createModel(rep, { mock = true } = {}) {
         c.reasons.push(reason); for (const x of tags || []) c.tags.add(x);
       };
       // the verdict first, so that its sentence leads the item
-      if (verdict.state === "incident") {
-        add(verdict.root, "alarm", verdict.rootWhat, [VITAL[verdict.root]?.tag].filter(Boolean));
-        for (const a of verdict.affected) add(a, "warn", verdict.affectedWhat, [VITAL[verdict.root]?.tag].filter(Boolean));
+      for (const x of incs) {
+        if (x.state !== "incident") continue;
+        for (const r of x.candidates || [x.root]) add(r, "alarm", x.rootWhat, [VITAL[r]?.tag].filter(Boolean));
+        for (const a of x.affected) add(a, "warn", x.affectedWhat, [VITAL[x.root]?.tag].filter(Boolean));
       }
+      // machines in alarm before a root is named: an alarm item each (they must not wait 120 s unseen)
+      if (verdict.state === "unnamed") for (const a of verdict.affected) add(a, "alarm", verdict.affectedWhat, [VITAL[a]?.tag].filter(Boolean));
       for (const tag of BAND_TAGS) {
         const lvl = bandLevel(bands[tag], snap.values[tag]);
         if (lvl) { mem.out[tag] ??= t; if (t - mem.out[tag] >= 10) add(tag.split(".")[0].replace(/^psu-[ab]$/, "tr-1").replace(/^psu-[cd]$/, "tr-2"), lvl, `${cap(vitalLabel(tag))} outside its normal band`, [tag]); }
@@ -338,7 +404,10 @@ export function createModel(rep, { mock = true } = {}) {
       // tracked IDs per station, its buffers included ("pierce-1:in" counts for pierce-1)
       const at = {};
       for (const it of snap.items) { const st = (it.place || "").split(":")[0]; if (st) at[st] = (at[st] || 0) + 1; }
-      return { t, tRel, verdict, roles, stations, areas, plant, cards, events, at, values: v, bands, focus: verdict.state === "incident" ? [verdict.root, ...verdict.affected] : [] };
+      return { t, tRel, verdict, roles, stations, areas, plant, cards, events, at, values: v, bands,
+        // the camera follows the newest incident (a new fault is what the operator has not seen yet)
+        focus: verdict.state === "incident" ? (({ candidates: c, root: r, affected: f }) => [...(c || [r]), ...f])(verdict.newest || verdict)
+          : verdict.state === "unnamed" ? [...verdict.affected] : [] };
     },
   };
 }

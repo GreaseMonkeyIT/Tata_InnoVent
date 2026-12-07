@@ -1,0 +1,91 @@
+{
+  "state": "Jharkhand",
+  "regulator": "JSERC (Jharkhand State Electricity Regulatory Commission)",
+  "_about": "HT industrial (HTS, 6.6 kV and above) tariffs of the three licensees near Jamshedpur, from the JSERC tariff orders for FY 2026-27. The site licensee depends on the site address (ideas.md 21.6, question 1). The terms of supply are the same for the three licensees (TSL and TSUISL orders chapter 15, JBVNL order chapter 14). Research note: references/research_2026-10-18/research_energy_india.md, sections 1 and 2.",
+  "default_licensee": "TSUISL",
+  "default_licensee_reason": "the demo site is a supplier in the Adityapur auto cluster (Saraikela-Kharsawan), where TSUISL and JBVNL both hold a licence and an HT consumer can take either. TSUISL has the lower HTS rates (Rs 5.15/kVAh, Rs 355/kVA/month against 6.40 and 400). Operator decision 2026-12-03",
+  "common": {
+    "md_block_min": 30,
+    "md_block_source": "JSERC (Electricity Supply Code) Regulations 2015, clause 2(tt): the highest average kVA or kW in any consecutive 30 minutes of the billing period",
+    "load_factor_basis": "contract",
+    "load_factor_source": "JSERC Supply Code 2015, clause 2(rr): units consumed / (contracted load or actual demand x hours). The ledger uses the contract demand (project choice: the clause allows both)",
+    "billing_demand_floor": 0.75,
+    "excess_demand_threshold": 1.1,
+    "excess_demand_multiplier": 1.5,
+    "load_factor_rebate": {
+      "from_pct": 65.0,
+      "per_pct": 1.0,
+      "max_pct": 15.0
+    },
+    "voltage_rebate_pct": 0.0,
+    "duty_rs_per_unit": 0.05,
+    "duty_source": "unit-based duty of Rs 0.05 per unit after the Jharkhand High Court quashed the levy on net charges (5 January 2026); TSUISL order para 4.4. The ledger applies it per billed unit (kVAh)",
+    "fppas_pct": 0.0,
+    "fppas_source": "fuel and power purchase cost adjustment, computed for month n and billed in month n+2 (TSUISL order para 4.60); an input per month, 0 by default",
+    "hours_per_month": 730.0,
+    "tod": {
+      "optional": true,
+      "source": "Clause VII of the three FY 2026-27 orders: ToD is an option for HTS. No solar-hours discount for HT industry in Jharkhand",
+      "bands": [
+        {
+          "name": "off-peak",
+          "from_h": 22,
+          "to_h": 6,
+          "factor": 0.85
+        },
+        {
+          "name": "peak",
+          "from_h": 6,
+          "to_h": 10,
+          "factor": 1.2
+        },
+        {
+          "name": "normal",
+          "from_h": 10,
+          "to_h": 18,
+          "factor": 1.0
+        },
+        {
+          "name": "peak",
+          "from_h": 18,
+          "to_h": 22,
+          "factor": 1.2
+        }
+      ],
+      "applied_by_default": true,
+      "applied_reason": "operator decision 2026-12-03. The national rule 8A (Electricity (Rights of Consumers) Amendment Rules 2023) makes ToD apply to C&I consumers above 10 kW from 1 April 2024; the March 2026 draft amendment moves the date to 1 April 2027. The JSERC FY 2026-27 orders still list ToD as an option for HTS. The ledger uses the JSERC bands"
+    }
+  },
+  "licensees": {
+    "TSL": {
+      "name": "Tata Steel Limited",
+      "area": "Jamshedpur township",
+      "order": "JSERC tariff order for TSL, FY 2026-27, 23 March 2026, Table 207 and chapter 14",
+      "url": "https://jserc.org/pdf/tariff_order/tsl-2026.pdf",
+      "demand_rs_per_kva_month": 450.0,
+      "energy_rs_per_kvah": 6.5,
+      "green_tariff_rs_per_kwh": 0.26,
+      "prompt_payment_rebate_pct": 2.0
+    },
+    "TSUISL": {
+      "name": "Tata Steel Utilities and Infrastructure Services Ltd",
+      "area": "Saraikela-Kharsawan district (Adityapur), second licensee",
+      "order": "JSERC tariff order for TSUISL, FY 2026-27, 23 March 2026, Table 172 and the HT schedule",
+      "url": "https://jserc.org/pdf/tariff_order/tsuisl-2026.pdf",
+      "demand_rs_per_kva_month": 355.0,
+      "energy_rs_per_kvah": 5.15,
+      "green_tariff_rs_per_kwh": 0.26,
+      "prompt_payment_rebate_pct": 0.0
+    },
+    "JBVNL": {
+      "name": "Jharkhand Bijli Vitran Nigam Ltd",
+      "area": "the state distribution company, also a parallel licensee in Saraikela-Kharsawan",
+      "order": "JSERC tariff order for JBVNL, FY 2026-27, 25 March 2026, para 12.5 and the HT schedule",
+      "url": "https://jserc.org/pdf/tariff_order/JBVNL-2026.pdf",
+      "demand_rs_per_kva_month": 400.0,
+      "energy_rs_per_kvah": 6.4,
+      "green_tariff_rs_per_kwh": null,
+      "prompt_payment_rebate_pct": 0.0
+    }
+  }
+}

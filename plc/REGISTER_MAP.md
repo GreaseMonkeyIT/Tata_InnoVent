@@ -2,8 +2,9 @@
 
 One source of truth. If an address changes here, it changes in `plant/sim/main.py` (`plc_loop`),
 `plc/program.st`, and `scada/tags.py` (the 2F.2 tag server's tag table) — nowhere else.
-The tag server is a second Modbus client but READ-ONLY (FC03 holding block + FC01 coils);
-the sim remains the only writer besides the PLC program itself.
+The tag server is a second Modbus client of OpenPLC, and READ-ONLY there (FC03 holding block + FC01
+coils): toward OpenPLC the sim remains the only writer besides the PLC program itself. The fleet
+vPLCs are different: the tag server writes setpoints to them (FLEET.md 8, audit PL-11).
 
 ## Modbus addressing (OpenPLC slave)
 

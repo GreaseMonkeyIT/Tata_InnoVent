@@ -11,7 +11,7 @@ physics. They are invariant checks, not causal inference.
 
 Env: ENGINE_URL, AGGREGATOR_URL, PROM_URL, PLANT_URL, SCADA_URL, EWS_URL, ENGINE_SIGNAL,
 ENGINE_SIGNALS, TOPOLOGY_NAMESPACES, OLLAMA_HOST, OLLAMA_MODEL, OLLAMA_KEEP_ALIVE, RECLAIM_FRAC, RESIZE_FRAC,
-VISR_OPERATOR_TOKEN, AUDIT_PATH, FLEET_NS, FLEET_ENROLL_KEY, SCADA_WRITE_TOKEN, VPLC_IMAGE, TASKS_DIR,
+VISR_OPERATOR_TOKEN, AUDIT_PATH, FLEET_NS, FLEET_ENROLL_KEY, SCADA_WRITE_TOKEN, CHAOS_TOKEN, VPLC_IMAGE, TASKS_DIR,
 DERATE_TARGET_PCT, RELIEF_CHECK_S, FLEET_BACKGROUND, INTEGRITY_BACKGROUND, RECONCILE_S.
 """
 import concurrent.futures
@@ -84,6 +84,9 @@ AUDIT = security.AuditLedger(os.environ.get("AUDIT_PATH", "/data/audit.jsonl"))
 FLEET_NS = os.environ.get("FLEET_NS", "fleet")
 FLEET_ENROLL_KEY = _secret("FLEET_ENROLL_KEY")
 SCADA_WRITE_TOKEN = _secret("SCADA_WRITE_TOKEN")
+# The fault injectors (rogue-ews PS4A, the tag server's PS6 leak) take their own token, not the setpoint
+# write token (audit PL-6, 2026-12-05): who can write a setpoint cannot start a fault with that token.
+CHAOS_TOKEN = _secret("CHAOS_TOKEN")
 VPLC_IMAGE = os.environ.get("VPLC_IMAGE", "localhost:5000/skn/vplc:v0.1")
 TASKS_DIR = os.environ.get("TASKS_DIR", "/tasks")
 DERATE_TARGET_PCT = int(os.environ.get("DERATE_TARGET_PCT", "55"))
@@ -814,7 +817,8 @@ def audit(limit: int = 100):
 # ---------------------------------------------------- fault owner dispatch --
 class _OwnerRefused(Exception):
     """A fault owner answered with an HTTP error. `code` goes into the ledger row, `answer` is the
-    status this API returns. `off` means the API has no SCADA_WRITE_TOKEN for that owner."""
+    status this API returns. `off` means the API has no token for that owner (CHAOS_TOKEN for the
+    injectors, SCADA_WRITE_TOKEN for the setpoint restore)."""
 
     def __init__(self, code, detail, answer=502, off=False):
         super().__init__(detail)
@@ -831,11 +835,11 @@ def _plant_post(path):
 
 def _token_post(url, who, body=None):
     """POST to a token-gated fault owner (rogue-ews, the tag-server chaos endpoints). A network
-    error raises as it is."""
-    if not SCADA_WRITE_TOKEN:
-        raise _OwnerRefused(503, f"SCADA_WRITE_TOKEN is not set (Secret visr-fleet): {who} faults are off",
+    error raises as it is. The injectors take CHAOS_TOKEN in X-Chaos-Token (audit PL-6)."""
+    if not CHAOS_TOKEN:
+        raise _OwnerRefused(503, f"CHAOS_TOKEN is not set (Secret visr-fleet, key chaos-token): {who} faults are off",
                             answer=503, off=True)
-    status, out = _call("POST", url, body, {"X-Scada-Token": SCADA_WRITE_TOKEN}, timeout=5)
+    status, out = _call("POST", url, body, {"X-Chaos-Token": CHAOS_TOKEN}, timeout=5)
     if status != 200:
         raise _OwnerRefused(status, f"{who} answered {status}: {out.get('error') or out.get('detail') or out}")
     return out

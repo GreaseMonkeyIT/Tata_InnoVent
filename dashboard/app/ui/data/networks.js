@@ -111,3 +111,67 @@ export function buildOverlay(kind, m) {
   }
   return null;
 }
+
+// ── lenses (2026-12-06): the energy ledger on the floor ──────────────────────────────────────────
+// A lens is an overlay whose members are the machines that the ledger values, each with one value of the
+// ledger over it (GET /api/live/energy/today and /owner, energy/README.md). An abnormal value takes the
+// status color (level "warn" or "alarm"): a load above the 3-sigma limit of its accepted model (waste), a
+// machine in watch or alarm, a part due within a shift (8 h, a project choice). The same rules as the
+// energy page (app/energy/EnergyApp.jsx).
+export const LENSES = [["energy", "Energy"], ["cost", "Cost"], ["maint", "Maintenance"]];
+const LENS_SHIFT_H = 8;
+const rsN = (x) => Math.round(x).toLocaleString("en-IN");
+const dueIn = (d) => (d < 1 ? `${(d * 24).toFixed(1)} h` : d < 60 ? `${d.toFixed(1)} d` : `${Math.round(d)} d`);
+
+export function buildLens(kind, ledger, known) {
+  const today = ledger?.today, owner = ledger?.owner;
+  const empty = (note) => ({ note, members: [], links: [], labels: [] });
+  if (kind === "energy") {
+    const A = today?.assessment?.machines, W = today?.waste_rs_per_h || {};
+    if (!A) return empty("The energy ledger does not answer, or has no baseline: the lens needs the live plant.");
+    const ids = Object.keys(A).filter((k) => known(k));
+    return {
+      note: "The energy ratio of each machine: its energy today so far against its learned model. A machine above the 3-sigma limit shows its waste in Rs per hour.",
+      members: ids, links: [],
+      labels: ids.map((k) => {
+        const a = A[k], w = W[k];
+        if (!a.accepted) return { at: k, name: k, text: "no model (refused)" };
+        return { at: k, name: k, text: `energy ratio ${a.x_normal.toFixed(2)}${w != null ? `, waste Rs ${rsN(w)}/h` : ""}`, level: w != null ? "warn" : null };
+      }),
+    };
+  }
+  if (kind === "cost") {
+    const M = owner?.health?.machines;
+    if (!M) return empty("The energy ledger does not answer: the lens needs the live plant.");
+    const ids = Object.keys(M).filter((k) => known(k) && M[k].operating_rs_per_h != null);
+    return {
+      note: "The operating cost of each machine: its share of the bill plus its maintenance accrual, Rs per hour. The color shows a machine in watch or alarm.",
+      members: ids, links: [],
+      labels: ids.map((k) => {
+        const x = M[k];
+        const lvl = x.condition === "alarm" ? "alarm" : x.condition === "watch" ? "warn" : null;
+        return { at: k, name: k, text: `Rs ${rsN(x.operating_rs_per_h)}/h${lvl ? `, ${x.condition}` : ""}`, level: lvl };
+      }),
+    };
+  }
+  if (kind === "maint") {
+    const parts = owner?.health?.parts;
+    if (!parts) return empty("The energy ledger does not answer: the lens needs the live plant.");
+    const next = {};
+    for (const p of parts) {
+      if (!known(p.asset) || p.days_to_due == null) continue;
+      if (!next[p.asset] || p.days_to_due < next[p.asset].days_to_due) next[p.asset] = p;
+    }
+    const ids = Object.keys(next);
+    return {
+      note: "The next maintenance of each machine: the part, its health and the time to its due date at the present rate of use.",
+      members: ids, links: [],
+      labels: ids.map((k) => {
+        const p = next[k];
+        const lvl = p.hours_to_due != null && p.hours_to_due <= LENS_SHIFT_H ? "warn" : null;
+        return { at: k, name: k, text: `${p.part.split(":")[0]} in ${dueIn(p.days_to_due)}${p.health_pct != null ? `, health ${Math.round(p.health_pct)} %` : ""}`, level: lvl };
+      }),
+    };
+  }
+  return null;
+}

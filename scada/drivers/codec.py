@@ -13,7 +13,10 @@ word_order only matters for the 2-word types:
   little  low word first (CDAB), the "word swapped" order some Modbus devices use.
 The bytes inside each word are always big-endian, as both protocols define them.
 
-An encode rejects a value the type cannot hold (ValueError); it never wraps silently.
+An encode rejects a value the type cannot hold (ValueError); it never wraps silently. A number for
+an integer type is rounded to the nearest integer, a half to the even integer (Python round: 2.5
+gives 2, 3.5 gives 4). The tag server's write gate refuses such values first, so only a vendor map
+with a scale meets the rounding (audit PL-9).
 """
 from __future__ import annotations
 

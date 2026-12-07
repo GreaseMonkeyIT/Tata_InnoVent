@@ -6,7 +6,11 @@
    (Atlas Copco recommends at least 0.6 bar between load and unload). It loads at or below LOAD_P
    and unloads at or above UNLOAD_P. SPEED_PCT is the load: 100 loaded, 25 unloaded. Its
    DERATE_PCT (%MW10) is the run command: 0 stops it, 1..100 runs it. After a stop it waits
-   MIN_STOP before it may run again (the controller's minimum stop time).
+   MIN_STOP before it may run again (the controller's minimum stop time). Limit (audit PL-4): the
+   vPLC keeps no memory across a restart or a task load, and the plant holds the last outputs while
+   the PLC restarts. The task starts with the compressor on, so a running compressor does not stop.
+   A compressor that stopped less than MIN_STOP before the restart starts again at once. A real
+   controller keeps this timer in retentive memory.
    chiller-1: runs while the cell is enabled, it is READY (its overload relay is closed), and its
    DERATE_PCT (%MW11) is above 0. SPEED_PCT is that value: the demand limit in % of capacity.
    The chiller's own unit controller keeps its anti-recycle timer. *)

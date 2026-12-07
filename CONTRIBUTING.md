@@ -8,6 +8,7 @@ Python 3.11 with [uv](https://docs.astral.sh/uv/):
 
     uv venv --python 3.11 .venv
     uv pip install --python .venv -r correlation/requirements.txt pytest numba pymodbus==3.6.9
+    uv pip install --python .venv -r api/requirements.txt -r scada/requirements.txt -r vplc/requirements.txt httpx
 
 The console needs Node.js 20 or later:
 
@@ -17,7 +18,20 @@ The console needs Node.js 20 or later:
 
 ## Test
 
-    python -m pytest plant/tests twin/tests eval/tests -q
+    python -m pytest plant/tests twin/tests eval/tests live/tests energy/tests -q
+
+The api, correlation, scada and vplc packages each have their own conftest and module names. Run each
+from its own folder (a run from the root fails at collection):
+
+    cd api && python -m pytest tests
+
+The console tests run with Node.js, one file at a time on Windows:
+
+    cd dashboard
+    node --test tests/verdict.test.mjs
+    node --test tests/replay-trim.test.mjs
+
+CI runs all of these, and `cargo test` for `native/` (that job may fail until its first green run).
 
 The plant reads the site weather from `data/weather/` when the file is there. Without it, the plant
 uses its design-condition weather, as CI does.
@@ -31,8 +45,9 @@ Code, tests, configuration, `README.md` and the deploy instructions. Nothing els
 - No binaries or media: videos, archives, disk images.
 - No credentials and no personal paths: passwords, tokens, keys, a home folder with a user name.
 
-`scripts/check_commit.py` checks this. CI runs it on every push and pull request. Run it before
-each commit:
+`scripts/check_commit.py` checks this. CI runs it on every push and pull request, and with
+`--tree` it checks the paths, the sizes and every line of every tracked text file (audit X-5). A
+line that must keep such text carries the marker `guard: allow`. Run it before each commit:
 
     python scripts/check_commit.py --staged
 

@@ -14,6 +14,8 @@
 # How: the engine checks the file $LOCK on every pass and reports meta.baselines on /api/graph.
 # The factory-up wipe removes the file, so a fresh memory always starts learning.
 set -uo pipefail
+# audit DP-1: the overhaul tree never acts on the main stack (see ../.visr-overhaul)
+[ -f "$(cd "$(dirname "$0")/.." && pwd)/.visr-overhaul" ] && { echo "$(basename "$0"): refused in the overhaul tree: it would act on the main stack (.visr-overhaul, audit DP-1). Run it from the main folder." >&2; exit 3; }
 export KUBECONFIG="$HOME/.kube/config"
 LOCK=/var/lib/skn/memory/baselines.lock
 GRAPH=/api/v1/namespaces/aiops/services/api:8088/proxy/api/graph

@@ -30,7 +30,9 @@ driver for its protocol (drivers/modbus.py, drivers/s7.py). A heartbeat enrollme
 same task hash keeps the thread and first_good_at. Fleet tags go to the same plant_tags table
 through a bounded queue, so a slow historian never delays a poll. An empty FLEET_ENROLL_KEY
 disables enrollment. An empty SCADA_WRITE_TOKEN disables writes and deletes. Both fail closed.
-Env: FLEET_ENROLL_KEY · SCADA_WRITE_TOKEN · FLEET_POLL_S.
+The PS6 injector (POST /chaos/leak, /chaos/reset) takes its own token, X-Chaos-Token = CHAOS_TOKEN
+(audit PL-6, 2026-12-05). An empty CHAOS_TOKEN, or one equal to SCADA_WRITE_TOKEN, turns it off (403).
+Env: FLEET_ENROLL_KEY · SCADA_WRITE_TOKEN · CHAOS_TOKEN · FLEET_POLL_S.
 """
 from __future__ import annotations
 
@@ -72,6 +74,7 @@ def _secret(name: str, default: str = "") -> str:
 
 ENROLL_KEY = _secret("FLEET_ENROLL_KEY")
 WRITE_TOKEN = _secret("SCADA_WRITE_TOKEN")
+CHAOS_TOKEN = _secret("CHAOS_TOKEN")        # the PS6 injector's own token (audit PL-6)
 if os.environ.get("PGPASSWORD_FILE") and not os.environ.get("PGPASSWORD"):
     os.environ["PGPASSWORD"] = _secret("PGPASSWORD")   # libpq reads PGPASSWORD, not a file
 FLEET_POLL_S = float(os.environ.get("FLEET_POLL_S", "1.0"))
@@ -269,6 +272,7 @@ def _fleet_poll(entry: dict):
             mapped = getattr(getattr(drv, "map", None), "mapped_slots", None)
             if mapped is not None:
                 fresh = fleet.only_mapped(table, fresh, mapped)
+            fresh = fleet.mark_clamped(table, fresh, getattr(drv, "last_clamped", None))
             if stop.is_set():
                 break
             with _fleet_lock:
@@ -352,6 +356,16 @@ def _write_gate(token: str | None) -> tuple[int, dict] | None:
     return None
 
 
+def _chaos_gate(token: str | None) -> tuple[int, dict] | None:
+    """The PS6 injector's gate (audit PL-6): X-Chaos-Token = CHAOS_TOKEN. Off when CHAOS_TOKEN is empty
+    or equals the setpoint write token, so one token never does both jobs."""
+    if not CHAOS_TOKEN or CHAOS_TOKEN == WRITE_TOKEN:
+        return 403, {"error": "injector disabled: CHAOS_TOKEN is empty or equals SCADA_WRITE_TOKEN"}
+    if not fleet.check_write_token(CHAOS_TOKEN, token):
+        return 401, {"error": "X-Chaos-Token does not match"}
+    return None
+
+
 def fleet_write(name: str, body, token: str | None) -> tuple[int, dict]:
     """POST /fleet/<name>/write. Write one setpoint over the PLC protocol."""
     denied = _write_gate(token)
@@ -409,7 +423,7 @@ def _fleet_snapshots() -> list[dict]:
             "reg": e["reg"], "table": e["table"],
             "aged": fleet.mark_field_stale(fleet.requality(e["tags"], now, STALE_S, BAD_S), e["table"],
                                            fleet.field_frozen_for(e.get("field_changes") or {}, now),
-                                           FIELD_FROZEN_S),
+                                           FIELD_FROZEN_S, fleet.any_run(e["tags"])),
             "enrolled_at": e["enrolled_at"], "last_enroll_at": e["last_enroll_at"],
             "first_good_at": e["first_good_at"], "last_good_at": e["last_good_at"],
             "poll_rtt_ms": e["poll_rtt_ms"], "connected": e["connected"],
@@ -421,7 +435,8 @@ def _fleet_snapshots() -> list[dict]:
 # PS6 (SCENARIOS 2.7): the monitor runs out of memory. A thread appends real written bytes
 # to an in-memory buffer, so the working set climbs toward the pod limit until an OOM kill.
 # The flag lives in memory only, so the kill clears it and the pod restarts clean. Every POST
-# is gated by X-Scada-Token, so an empty token fails closed (403).
+# is gated by X-Chaos-Token (CHAOS_TOKEN, not the setpoint token: audit PL-6), so an empty token
+# fails closed (403).
 _MIB = 1024 * 1024
 _CHAOS_TICK_S = 0.25
 _CHAOS_MIN, _CHAOS_MAX = 0.05, 8.0
@@ -467,7 +482,7 @@ def chaos_state() -> dict:
 
 def chaos_leak(body, token: str | None) -> tuple[int, dict]:
     """POST /chaos/leak. Start (or restart) the leak thread at mib_per_s, clamped to the band."""
-    denied = _write_gate(token)
+    denied = _chaos_gate(token)
     if denied:
         return denied[0], {"active": _CHAOS["active"], **denied[1]}
     rate = 0.5
@@ -494,7 +509,7 @@ def chaos_leak(body, token: str | None) -> tuple[int, dict]:
 
 def chaos_reset(token: str | None) -> tuple[int, dict]:
     """POST /chaos/reset. Stop the thread and free the buffer."""
-    denied = _write_gate(token)
+    denied = _chaos_gate(token)
     if denied:
         return denied[0], {"active": _CHAOS["active"], **denied[1]}
     with _chaos_lock:
@@ -591,7 +606,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
         if path == "/chaos/reset":
-            code, out = chaos_reset(self.headers.get("X-Scada-Token"))
+            code, out = chaos_reset(self.headers.get("X-Chaos-Token"))
             return self._json(code, out)
         m = _WRITE_RE.match(path)
         if path not in ("/enroll", "/chaos/leak") and not m:
@@ -603,7 +618,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/enroll":
             code, out = fleet_enroll(body, self.headers.get("X-Device-Token"))
         elif path == "/chaos/leak":
-            code, out = chaos_leak(body, self.headers.get("X-Scada-Token"))
+            code, out = chaos_leak(body, self.headers.get("X-Chaos-Token"))
         else:
             code, out = fleet_write(unquote(m.group(1)), body, self.headers.get("X-Scada-Token"))
         return self._json(code, out)

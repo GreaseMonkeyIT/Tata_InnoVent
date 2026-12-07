@@ -3,7 +3,8 @@
 #   - it runs vplc/ews.py on the skn/vplc image (which carries python-snap7), never the vPLC runtime
 #   - labels app: rogue-ews and visr/role: fault-injector. It never carries app: vplc, so the fleet
 #     ServiceMonitor and the enrollment path never mistake it for a PLC.
-#   - SCADA_WRITE_TOKEN from the visr-fleet Secret (optional). A missing token fails closed in code.
+#   - CHAOS_TOKEN from the visr-fleet Secret (optional, key chaos-token; audit PL-6). A missing token
+#     fails closed in code.
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -43,7 +44,7 @@ spec:
             - { name: EWS_VALUE, value: "30" }
             - { name: TZ, value: "Asia/Kolkata" }
             # A missing token leaves the variable empty and the POST endpoints fail closed (403).
-            - { name: SCADA_WRITE_TOKEN_FILE, value: "/run/secrets/visr-fleet/scada-write-token" }   # LOG-095
+            - { name: CHAOS_TOKEN_FILE, value: "/run/secrets/visr-fleet/chaos-token" }   # LOG-095, audit PL-6
           ports:
             - { name: control, containerPort: 8090 }
           volumeMounts:

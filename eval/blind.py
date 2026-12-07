@@ -51,7 +51,8 @@ sys.path.insert(0, ROOT)
 from eval import nodes as N                               # noqa: E402
 from eval.metrics import wilson                           # noqa: E402
 
-SEED_OFFSET = 20_000        # blind trials of a split: SEED_BASE[split] + SEED_OFFSET + i (no campaign seed is there)
+SEED_OFFSET = 20_000        # blind trials of a split: SEED_BASE[split] + SEED_OFFSET + i (no campaign seed is there;
+                            # the tuning split has no room, main() refuses it, audit EV-2)
 SEV_LO = 0.05               # as the registry's faults (eval/nodes.py main)
 
 
@@ -200,7 +201,7 @@ PLACEBO_SHARE = 0.15        # of the trials (project choice: enough for a chance
 def trial(seed, hours, machines):
     """The blind trial of a seed: (key, severity, onset_s, root). Every choice comes from the seed."""
     r = np.random.default_rng(seed)
-    onset = float(r.uniform(3600.0, max(3600.0, hours * 3600.0 - 3600.0)))
+    onset = N.onset_draw(r, hours)
     sev = float(r.uniform(SEV_LO, 1.0))
     real = [b for b in CATALOG if b.family != "placebo"]
     if r.uniform() < PLACEBO_SHARE:
@@ -427,6 +428,11 @@ def main(argv=None):
         print(f"{len(CATALOG)} parameters, {len(bad)} failed")
         return 1 if bad else 0
     import datetime
+    # audit EV-2: the blind seeds must stay in their split. Tuning has no room: 40000 + 20000 is the
+    # first validation seed, so a tuning blind run would score the validation split's normal days.
+    seed0 = N.SEED_BASE[a.split] + SEED_OFFSET
+    if any(N.split_of(sd) != a.split for sd in (seed0, seed0 + a.trials - 1)):
+        ap.error(f"the blind seeds {seed0} to {seed0 + a.trials - 1} leave the {a.split} split (audit EV-2)")
     summ, recs = score(a.results, a.trials, a.split, a.workers)
     meta = {"results": os.path.basename(os.path.normpath(a.results)), "trials": a.trials, "split": a.split,
             "seed0": N.SEED_BASE[a.split] + SEED_OFFSET, "catalog": len(CATALOG) - 1,

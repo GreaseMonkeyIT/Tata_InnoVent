@@ -9,6 +9,8 @@
 # apply stops while a soak, a proof run, or a verification run is active: a policy change must not land
 # in the middle of a measurement. Never apply during a recording.
 set -uo pipefail
+# audit DP-1: the overhaul tree never acts on the main stack (see ../.visr-overhaul)
+[ -f "$(cd "$(dirname "$0")/.." && pwd)/.visr-overhaul" ] && { echo "$(basename "$0"): refused in the overhaul tree: it would act on the main stack (.visr-overhaul, audit DP-1). Run it from the main folder." >&2; exit 3; }
 export KUBECONFIG="$HOME/.kube/config"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FAILS=0
@@ -16,13 +18,31 @@ pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
 die() { echo "STOP $*"; exit 1; }
 
-# can <ns> <deploy> <host> <port>: a TCP connect from inside the pod, 3 s timeout (python in the image)
+# can <ns> <deploy> <host> <port>: a TCP connect from inside the pod, 3 s timeout (python in the image).
+# Exit 0: connected. Exit 7: the connect failed or timed out (blocked). Any other code: the test did not
+# run (kubectl exec failed: the pod is not Ready, the Deployment is missing). A deny check passes only
+# on 7, so a failed exec never reads as a blocked path (audit DP-8).
+BLOCKED=7
 can() {
   kubectl -n "$1" exec "deploy/$2" -- python3 -c \
-    "import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 3)" "$3" "$4" >/dev/null 2>&1
+    "import socket,sys
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), 3)
+except OSError:
+    sys.exit($BLOCKED)" "$3" "$4" >/dev/null 2>&1
 }
-allow() { can "$@" && pass "$2 -> $3:$4" || fail "$2 -> $3:$4 is blocked, and it must pass"; }
-deny()  { can "$@" && fail "$2 -> $3:$4 passes, and it must be blocked" || pass "$2 -x $3:$4 blocked"; }
+allow() {
+  can "$@"; local rc=$?
+  if [ "$rc" -eq 0 ]; then pass "$2 -> $3:$4"
+  elif [ "$rc" -eq "$BLOCKED" ]; then fail "$2 -> $3:$4 is blocked, and it must pass"
+  else fail "$2 -> $3:$4 not tested: kubectl exec in $1/$2 failed (exit $rc)"; fi
+}
+deny() {
+  can "$@"; local rc=$?
+  if [ "$rc" -eq "$BLOCKED" ]; then pass "$2 -x $3:$4 blocked"
+  elif [ "$rc" -eq 0 ]; then fail "$2 -> $3:$4 passes, and it must be blocked"
+  else fail "$2 -x $3:$4 not tested: kubectl exec in $1/$2 failed (exit $rc)"; fi
+}
 
 verify() {
   local P=plant.svc.cluster.local F=fleet.svc.cluster.local A=aiops.svc.cluster.local

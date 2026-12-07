@@ -10,6 +10,10 @@ its lead (as a batch run's lead), and /state says so.
 
     python -m live.engine_service --pack eval/results/<campaign>/live-pack.pkl --plant http://127.0.0.1:9110
 
+--cap 2 holds each CUSUM sum of every node at 2 x its limit (audit E-1, live/engine.py `set_cap`). With
+no cap, a sum grows for as long as a fault lasts, and the alarm then stays on for hours after the
+residual is back in its normal range. /state shows the cap in use.
+
 HTTP (JSON unless noted):
     GET /state       the last scored sample and its plant time, every node's alarm and coverage, the
                      machines in alarm, the open incidents, the lag behind the plant clock (lag_s)
@@ -146,6 +150,7 @@ class EngineService:
         state = {"t": eng.t, "plant_t": self.plant_t, "next_sample": self.next, "warming": eng.t < 0,
                  "lag_s": None if clock is None or self.plant_t is None else max(0.0, clock - self.plant_t),
                  "late_start": self.late_start, "error": self.error, "pack": getattr(self, "pack_name", None),
+                 "cap": getattr(self, "cap", None),
                  "nodes": {n: {"alarm": bool(s.alarm), "cover": bool(s.cover)} for n, s in eng.sn.items()},
                  "machines_in_alarm": sorted(m for m, on in eng.on.items() if on),
                  "open": [i for i in incs if i["closed"] is None]}
@@ -226,10 +231,16 @@ def main(argv=None):
     ap.add_argument("--plant", default="http://127.0.0.1:9110", help="the plant service")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--cap", type=float, default=None,
+                    help="hold each CUSUM sum at this multiple of its limit (default: no limit on a sum)")
     a = ap.parse_args(argv)
+    if a.cap is not None and a.cap < 1.0:
+        ap.error("--cap must be 1 or more: a sum has to pass its limit to raise an alarm")
     p = E.load_pack(a.pack)
+    E.set_cap(p["nodes"], a.cap)        # before the engine: a StreamNode reads the cap when it is made
     svc = EngineService(E.Engine(p["nodes"], p["wiring"], p["sig2"]), a.plant)
-    svc.pack_name = p.get("campaign")
+    svc.pack_name, svc.cap = p.get("campaign"), a.cap
+    svc._snapshot()
     for _ in range(60):                 # the plant service may still be starting
         try:
             info = svc.connect()
@@ -240,7 +251,8 @@ def main(argv=None):
         ap.error(f"no plant service at {a.plant}")
     threading.Thread(target=svc.run, daemon=True).start()
     srv = make_server(svc, a.host, a.port)
-    print(f"live engine: {len(p['nodes'])} nodes from {svc.pack_name}, plant seed {info['seed']}"
+    print(f"live engine: {len(p['nodes'])} nodes from {svc.pack_name}, "
+          f"{'no cap on the sums' if not a.cap else f'sums held at {a.cap:g} x their limit'}, plant seed {info['seed']}"
           f"{' (late start)' if svc.late_start else ''}, on http://{a.host}:{srv.server_address[1]}", flush=True)
     try:
         srv.serve_forever()

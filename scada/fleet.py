@@ -323,35 +323,72 @@ def only_mapped(table: list[dict], fresh: dict, mapped: set) -> dict:
     return {t: rec for t, rec in fresh.items() if t in keep}
 
 
+def mark_clamped(table: list[dict], fresh: dict, clamped) -> dict:
+    """A value that the register map clamped to INT16 (a vendor map with a bad scale) is wrong: its tag
+    reads BAD with a reason, and requality() keeps it BAD (audit PL-10). Before, it stayed GOOD and
+    went to the historian and Prometheus as GOOD. clamped: slots such as "%IW6"."""
+    if not clamped:
+        return fresh
+    slots = set()
+    for s in clamped:
+        try:
+            slots.add(parse_address(s))
+        except EnrollError:
+            continue
+    bad = {r["tag"] for r in table if (r.get("area"), r.get("index")) in slots}
+    return {t: ({**rec, "quality": "BAD", "clamped": True,
+                 "reason": "the value did not fit INT16 and was clamped: check the register map's scale"}
+                if t in bad else rec) for t, rec in fresh.items()}
+
+
 # ------------------------------------------------------------ frozen field --
 # LOG-094: a PLC can answer SCADA while its own field inputs stop updating. In Scenario 3 the storm
 # cut the stamping cell's field link, the PLC kept its last input values, and SCADA read them as
 # GOOD. A live analog measurement always jitters, so when every AMPS and TEMP input of one PLC has
 # held the same raw value for FIELD_FROZEN_S, its field inputs are stale. This is the frozen-value
 # check of SCADA practice. THROUGHPUT and VOLTS are left out: they can hold still legitimately.
+# Audit PL-8 (2026-12-05): a stopped machine can hold still too. A tripped motor reads a steady
+# 0.2 A, and a slow machine's temperature can stay inside one 0.1 C step for 10 s. In a model of the
+# sim's noise, a cell with both machines tripped read "frozen" about 6 times an hour (press-1, tau
+# 120 s, Modbus profile). So the check runs only while the PLC commands at least one machine to run
+# (a RUN output is TRUE), and a change of a RUN output starts the clock again. In Scenario 3 the PLC
+# keeps its RUN outputs, so the check still sees the cut link.
 FROZEN_SIGNALS = ("AMPS", "TEMP")
+RUN_SIGNAL = "RUN"
 
 
 def track_field(changes: dict, fresh: dict, now: float) -> dict:
-    """Update {tag: (raw, time of the last change)} for the jittering field inputs of one read."""
+    """Update {tag: (raw, time of the last change)} for the jittering field inputs of one read, and
+    {("run", tag): (raw, time)} for the RUN outputs (a change of a RUN output starts the clock again)."""
     for tag, rec in fresh.items():
-        if rec.get("signal") in FROZEN_SIGNALS:
-            prev = changes.get(tag)
+        sig = rec.get("signal")
+        key = tag if sig in FROZEN_SIGNALS else ("run", tag) if sig == RUN_SIGNAL else None
+        if key is not None:
+            prev = changes.get(key)
             if prev is None or prev[0] != rec.get("raw"):
-                changes[tag] = (rec.get("raw"), now)
+                changes[key] = (rec.get("raw"), now)
     return changes
 
 
+def any_run(tags: dict) -> bool:
+    """True when a RUN output of the PLC is TRUE, or when the PLC has no RUN tag (check as before)."""
+    runs = [rec for rec in tags.values() if rec.get("signal") == RUN_SIGNAL]
+    return not runs or any(bool(rec.get("raw")) for rec in runs)
+
+
 def field_frozen_for(changes: dict, now: float) -> float | None:
-    """Seconds since ANY tracked field input of this PLC changed. None with fewer than two inputs."""
-    if len(changes) < 2:
+    """Seconds since ANY tracked field input or RUN output of this PLC changed. None with fewer than
+    two field inputs."""
+    if sum(1 for k in changes if not isinstance(k, tuple)) < 2:
         return None
     return now - max(ts for _, ts in changes.values())
 
 
-def mark_field_stale(aged: dict, table: list[dict], frozen_for: float | None, frozen_s: float) -> dict:
-    """Input tags (%IX, %IW) of a PLC whose field inputs froze read STALE, with the reason."""
-    if frozen_for is None or frozen_for <= frozen_s:
+def mark_field_stale(aged: dict, table: list[dict], frozen_for: float | None, frozen_s: float,
+                     running: bool = True) -> dict:
+    """Input tags (%IX, %IW) of a PLC whose field inputs froze read STALE, with the reason. A PLC
+    that runs no machine (running False) is not judged (PL-8)."""
+    if not running or frozen_for is None or frozen_for <= frozen_s:
         return aged
     inputs = {r["tag"] for r in table if r.get("area") in ("ix", "iw")}
     out = dict(aged)

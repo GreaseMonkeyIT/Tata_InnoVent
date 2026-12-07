@@ -12,7 +12,9 @@ Checks:
 Modes:
   --staged      the files and the added lines of the staged change (before a commit)
   --range A..B  the files and the added lines between two commits (CI, on a push or a pull request)
-  --tree        every tracked file, paths and sizes only (CI)
+  --tree        every tracked file: paths, sizes, and the line checks on every line of every text file
+                (CI). Before audit X-5 (2026-12-05) this mode checked paths and sizes only, so a line
+                that came in before the guard, or past it, stayed unseen.
 
 Exit status 1 with a list of the findings when a check fails. Standard library only.
 """
@@ -34,12 +36,18 @@ LINE_RULES = [
     ("API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
     ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
     ("credential in an assignment", re.compile(
-        r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*['\"][^'\"\s]{6,}['\"]")),
+        r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*['\"](?![$%])[^'\"\s]{6,}['\"]")),     # a $variable or a %s format is not one
     ("personal home path", re.compile(r"(?i)\b[A-Z]:[\\/]+Users[\\/]+(?!public\b|default\b)[A-Za-z0-9._-]+")),
     ("personal home path", re.compile(r"/home/(?!runner\b|node\b|app\b)[a-z_][a-z0-9_-]*")),
     ("merge conflict marker", re.compile(r"^(<<<<<<<|>>>>>>>) ")),
 ]
 ALLOW = "guard: allow"
+# Lines that keep such text on purpose and cannot carry the marker (a shell line that ends in "\").
+# Each entry: (path, text in the line, the reason).
+ALLOW_LINES = [
+    ("plc/entrypoint.sh", "password = 'openplc'",                               # guard: allow
+     "the check counts rows that still hold the OpenPLC vendor default password (LOG-077)"),
+]
 
 
 def git(*args):
@@ -60,6 +68,27 @@ def path_findings(paths, sizes=True):
     return out
 
 
+def _check_line(path, line):
+    if ALLOW in line or any(path == p and text in line for p, text, _ in ALLOW_LINES):
+        return []
+    return [(path, f"{name}: {line.strip()[:100]}") for name, rx in LINE_RULES if rx.search(line)]
+
+
+def content_findings(paths):
+    """The line checks on every line of the tracked text files (a file with a NUL byte is binary)."""
+    out = []
+    for p in paths:
+        if not os.path.isfile(p):
+            continue
+        with open(p, "rb") as fh:
+            data = fh.read()
+        if b"\0" in data:
+            continue
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            out += _check_line(p, line)
+    return out
+
+
 def line_findings(diff):
     out, path = [], None
     for raw in diff.splitlines():
@@ -68,10 +97,7 @@ def line_findings(diff):
             continue
         if not raw.startswith("+") or raw.startswith("+++") or ALLOW in raw:
             continue
-        line = raw[1:]
-        for name, rx in LINE_RULES:
-            if rx.search(line):
-                out.append((path, f"{name}: {line.strip()[:100]}"))
+        out += _check_line(path, raw[1:])
     return out
 
 
@@ -83,7 +109,8 @@ def main(argv=None):
     g.add_argument("--tree", action="store_true")
     a = ap.parse_args(argv)
     if a.tree:
-        found = path_findings(git("ls-files").splitlines())
+        tracked = git("ls-files").splitlines()
+        found = path_findings(tracked) + content_findings(tracked)
     else:
         spec = ["--cached"] if a.staged else a.range.split("..", 1)
         paths = git("diff", "--name-only", "--diff-filter=AMR", *spec).splitlines()

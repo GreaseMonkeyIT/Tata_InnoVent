@@ -14,6 +14,25 @@ Keywords and identifiers are case-insensitive. Comments are (* ... *) and // to 
 """
 from .errors import CompileError
 
+# IEC 61131-3 builds identifiers and numbers from the basic ISO/IEC 646 (ASCII) letters and digits.
+# str.isdigit() and str.isalpha() also accept other Unicode characters such as '\u00b2', which int()
+# then refuses (audit PL-2). These helpers accept ASCII only.
+_DIGITS = frozenset("0123456789")
+_LETTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+_ALNUM = _DIGITS | _LETTERS
+
+
+def _isdigit(c):
+    return c in _DIGITS
+
+
+def _isalpha(c):
+    return c in _LETTERS
+
+
+def _isalnum(c):
+    return c in _ALNUM
+
 KEYWORDS = {
     "PROGRAM", "END_PROGRAM", "VAR", "END_VAR", "CONSTANT", "RETAIN", "AT",
     "IF", "THEN", "ELSIF", "ELSE", "END_IF", "CASE", "OF", "END_CASE",
@@ -83,8 +102,8 @@ def tokenize(src):
             i = n if end < 0 else end
             continue
         start, scol = i, col_of(i)
-        if c.isalpha() or c == "_":
-            while i < n and (src[i].isalnum() or src[i] == "_"):
+        if _isalpha(c) or c == "_":
+            while i < n and (_isalnum(src[i]) or src[i] == "_"):
                 i += 1
             word = src[start:i]
             up = word.upper()
@@ -94,13 +113,13 @@ def tokenize(src):
                 continue
             toks.append(Token("KW" if up in KEYWORDS else "IDENT", up, word, line, scol))
             continue
-        if c.isdigit():
+        if _isdigit(c):
             i, tok = _lex_number(src, i, line, scol)
             toks.append(tok)
             continue
         if c == "%":
             i += 1
-            while i < n and (src[i].isalnum() or src[i] == "."):
+            while i < n and (_isalnum(src[i]) or src[i] == "."):
                 i += 1
             text = src[start:i]
             if len(text) < 3:
@@ -140,11 +159,11 @@ def _lex_number(src, i, line, col):
             raise CompileError(f"number base {base} is not supported, use 2, 8 or 16", line, col)
         allowed = {2: "01", 8: "01234567", 16: "0123456789ABCDEFabcdef"}[base]
         i, digits = _digits(src, i + 1, allowed)
-        if not digits or (i < n and (src[i].isalnum())):
+        if not digits or (i < n and (_isalnum(src[i]))):
             raise CompileError(f"bad base {base} literal '{src[start:i + 1]}'", line, col)
         return i, Token("INT", int(digits, base), src[start:i], line, col)
     # A real needs a digit after the dot. '1..5' is a range, not a real.
-    if i + 1 < n and src[i] == "." and src[i + 1].isdigit():
+    if i + 1 < n and src[i] == "." and _isdigit(src[i + 1]):
         i, frac = _digits(src, i + 1, "0123456789")
         text = f"{whole}.{frac}"
         if i < n and src[i] in "eE":
@@ -157,7 +176,7 @@ def _lex_number(src, i, line, col):
             text += src[i:j].replace("_", "") + exp
             i = j2
         return i, Token("REAL", float(text), src[start:i], line, col)
-    if i < n and (src[i].isalpha() or src[i] == "_"):
+    if i < n and (_isalpha(src[i]) or src[i] == "_"):
         raise CompileError(f"bad number '{src[start:i + 1]}'", line, col)
     return i, Token("INT", int(whole), src[start:i], line, col)
 
@@ -171,11 +190,11 @@ def _lex_time(src, i, line, col):
         if src[i] == "_":
             i += 1
             continue
-        if not src[i].isdigit():
+        if not _isdigit(src[i]):
             break
         i, whole = _digits(src, i, "0123456789")
         value = float(whole)
-        if i + 1 < n and src[i] == "." and src[i + 1].isdigit():
+        if i + 1 < n and src[i] == "." and _isdigit(src[i + 1]):
             i, frac = _digits(src, i + 1, "0123456789")
             value = float(f"{whole}.{frac}")
         rest = src[i:i + 2].upper()
@@ -190,6 +209,6 @@ def _lex_time(src, i, line, col):
             raise CompileError("time literal needs a unit: d, h, m, s or ms", line, col)
     if parts == 0:
         raise CompileError("empty time literal, write for example T#250ms", line, col)
-    if i < n and (src[i].isalnum()):
+    if i < n and (_isalnum(src[i])):
         raise CompileError("bad time literal", line, col)
     return i, int(round(total))

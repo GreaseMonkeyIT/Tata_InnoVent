@@ -296,6 +296,28 @@ def _load(path, key):
     return raw, meta["info"]
 
 
+MAX_FAULTS = 16                # fault j takes the seeds +1000 (j + 1) .. +1000 (j + 1) + 999 of a split
+
+
+def onset_draw(r, hours):
+    """The onset of a fault in s after the warm-up, from the generator r: uniform over the run less its
+    first and last hour. The one copy of the rule (audit EN-12): eval/blind.py and energy/__main__.py
+    call it."""
+    return float(r.uniform(3600.0, max(3600.0, hours * 3600.0 - 3600.0)))
+
+
+def fault_run(split, j, i, fid, hours):
+    """Fault run i of the j-th fault of a campaign's list: (seed, (fid, severity, onset)). Fault j gets
+    the seeds from SEED_BASE[split] + 1000 (j + 1). The one copy of the rule (audit EN-12). The layout
+    has room for 16 faults of 1000 runs (audit EV-1): a 17th fault would take the seeds of the pairs."""
+    if not (0 <= j < MAX_FAULTS and 0 <= i < 1000):
+        raise ValueError(f"fault {j} run {i} is outside the seed layout (16 faults of 1000 runs, audit EV-1)")
+    seed = SEED_BASE[split] + 1000 * (j + 1) + i
+    r = np.random.default_rng(seed)
+    onset = onset_draw(r, hours)
+    return seed, (fid, float(r.uniform(0.05, 1.0)), onset)
+
+
 def new_plant(seed):
     return UtilitiesPlant(seed=seed, t_day0_h=(seed * 7.37) % 24.0, weather="site",
                           day_of_year=day_of_year(seed))
@@ -1476,22 +1498,24 @@ def main(argv=None):
         ap.error("the test split is held out: run it only at the freeze, with --freeze")
     if a.hours + WARMUP_S / 3600.0 > 24.0:
         ap.error("a run longer than one day leaves its block of days (day_of_year)")
+    # audit EV-1: the seeds of a split are normal runs from +0, fault j from +1000 (j + 1), pairs from
+    # +17000 + 100 j, and blind trials from +20000 (eval/blind.py). A count past its block would reuse
+    # the seeds of the next block (the same plant day and noise) with no error.
+    if a.runs > 1000 or a.fault_runs > 1000 or len(fids) > MAX_FAULTS or a.pair_runs > 100 or len(pairs) > 30:
+        ap.error("the seed layout has room for 1000 normal runs, 16 faults of 1000 runs, and 30 pairs "
+                 "of 100 runs per split (audit EV-1)")
     t0 = time.time()
     jobs = [("train", SEED_BASE["train"] + i, None) for i in range(a.train)]
     for s in splits:
         jobs += [(s, SEED_BASE[s] + i, None) for i in range(a.runs)]
         for j, fid in enumerate(fids):
             for i in range(a.fault_runs):
-                seed = SEED_BASE[s] + 1000 * (j + 1) + i
-                r = np.random.default_rng(seed)
-                onset = float(r.uniform(3600.0, max(3600.0, a.hours * 3600.0 - 3600.0)))
-                jobs.append((s, seed, (fid, float(r.uniform(0.05, 1.0)), onset)))
+                jobs.append((s, *fault_run(s, j, i, fid, a.hours)))
         for j, pair in enumerate(pairs):
             for i in range(a.pair_runs):
                 seed = SEED_BASE[s] + 17000 + 100 * j + i
                 r = np.random.default_rng(seed)
-                spec = tuple((fid, float(r.uniform(0.05, 1.0)),
-                              float(r.uniform(3600.0, max(3600.0, a.hours * 3600.0 - 3600.0)))) for fid in pair)
+                spec = tuple((fid, float(r.uniform(0.05, 1.0)), onset_draw(r, a.hours)) for fid in pair)
                 jobs.append((s, seed, spec))
     data = {}
     w = None

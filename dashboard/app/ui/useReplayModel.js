@@ -16,7 +16,7 @@
 // The replay moves forward only (an earlier t resets its event replay); the recording loops.
 import { useEffect, useRef, useState } from "react";
 import { Replay, loadReplay } from "../floor/replay";
-import { applyOverlay, createModel, liveVerdict } from "./data/model";
+import { PLANT_STALE_S, applyOverlay, createModel, liveVerdict } from "./data/model";
 
 let _rep = null;
 const getReplay = () => (_rep ||= loadReplay());
@@ -39,32 +39,60 @@ export function timeOf(rep, t) {
 
 // The live plant: wait for the first rows of the floor recording (the plant warms up first), then
 // append a segment every second and read the engine every 2 s. Returns the cleanup.
+// Audit CO-2 and CO-3 (2026-12-05): the console keeps LIVE_KEEP_S of plant time, says when no new plant
+// rows came for PLANT_STALE_S, and starts a new session by itself when the plant service starts a new
+// run (another seed, or its time went back) or its rows do not continue. Before, it kept every row and
+// showed a stop page until a reload.
+const LIVE_KEEP_S = 6 * 3600;        // project choice: the plant service keeps 4 h; 6 h covers it with margin
+const RECONNECT_MS = 3000;
 function startLive(R, { setModel, setError, setLive, alive }) {
-  const timers = [];
-  let raf = 0;
-  (async () => {
+  let timers = [], raf = 0, stopped = false, gen = 0;
+  const stop = () => { timers.forEach(clearInterval); timers = []; cancelAnimationFrame(raf); };
+  const restart = async (why) => {
+    stop();
+    const my = ++gen;
+    setLive({ warming: true, reconnect: why });
+    // the last model stays on screen, but its verdict must not stay "steady" while there is no data
+    setModel((m) => (m ? { ...m, verdict: { state: "nodata", title: "No verdict: reconnecting to the live plant", text: `The console starts a new session: ${why}.`, affected: [], since: null }, focus: [] } : m));
+    await sleep(RECONNECT_MS);
+    if (alive() && !stopped && my === gen) session();
+  };
+  const session = () => (async () => {
     let seg = await getJSON(`${LIVE}/plant/floor`);
-    while (alive() && (!seg || !seg.values.rows.length)) {
+    while (alive() && !stopped && (!seg || !seg.values.rows.length)) {
       setLive({ warming: true });
       await sleep(2000);
       seg = await getJSON(`${LIVE}/plant/floor`);
     }
-    if (!alive()) return;
+    if (!alive() || stopped) return;
     const rep = new Replay({ meta: seg.meta, states: seg.states, values: seg.values, events: seg.events, items: seg.items });
     R.rep = rep; R.model = createModel(rep, { mock: false });
+    R.engine = null; R.engineAt = 0; R.plantAt = Date.now(); R.stale = false;
     R.clock = await getJSON(`${LIVE}/plant/clock`);
     const grafana = await fetch("/grafana/api/health").then((r) => r.ok).catch(() => false);
-    setLive({ seed: seg.meta.seed, grafana });
+    if (!alive() || stopped) return;
+    R.liveInfo = { seed: seg.meta.seed, grafana };
+    setLive(R.liveInfo);
     let busy = false;
     const pull = async () => {
       if (busy) return; busy = true;
-      const s = await getJSON(`${LIVE}/plant/floor?since=${rep.t1}`);
-      if (s) { try { rep.append(s); } catch (e) { setError(String(e)); } }
-      busy = false;
+      try {
+        const s = await getJSON(`${LIVE}/plant/floor?since=${rep.t1}`);
+        if (s) {
+          if (s.meta.seed !== rep.meta.seed || s.meta.t_end < rep.t1 - 1e-6) { restart("the plant service started a new run"); return; }
+          const before = rep.rows.length;
+          rep.append(s);                                   // throws when the rows do not continue
+          if (rep.rows.length > before) R.plantAt = Date.now();
+          rep.trim(LIVE_KEEP_S);
+        }
+      } catch (e) { restart(`the plant rows did not continue (${e?.message || e})`); return; }
+      finally { busy = false; }
     };
     let n = 0;
     const engine = async () => {
-      R.engine = await getJSON(`${LIVE}/engine/state`);
+      // keep the time of the last answer: a hung or dead engine shows as "no verdict", never as calm
+      const s = await getJSON(`${LIVE}/engine/state`);
+      if (s) { R.engine = s; R.engineAt = Date.now(); }
       if (n++ % 5 === 0) R.incidents = (await getJSON(`${LIVE}/engine/incidents`)) || R.incidents;
     };
     timers.push(setInterval(pull, 1000), setInterval(engine, 2000),
@@ -83,12 +111,17 @@ function startLive(R, { setModel, setError, setLive, alive }) {
       for (const s of R.scenes) { s.timeScale = c?.speed || 1; s.setSnapshot(snap); }
       if (now - lastUi > 500 || R.force) {
         R.force = false; lastUi = now;
-        setModel(R.model.step(snap, { acked: R.acked, verdict: liveVerdict(R.engine, rep), incidents: R.incidents }));
+        const ageS = R.engineAt ? (Date.now() - R.engineAt) / 1000 : null;
+        const plantAgeS = (Date.now() - R.plantAt) / 1000;
+        const stale = plantAgeS > PLANT_STALE_S;
+        if (stale !== R.stale) { R.stale = stale; setLive({ ...R.liveInfo, stale }); }
+        setModel(R.model.step(snap, { acked: R.acked, verdict: liveVerdict(R.engine, rep, ageS, plantAgeS), incidents: R.incidents }));
       }
     };
     raf = requestAnimationFrame(tick);
   })().catch((e) => setError(String(e)));
-  return () => { timers.forEach(clearInterval); cancelAnimationFrame(raf); };
+  session();
+  return () => { stopped = true; stop(); };
 }
 
 export default function useReplayModel({ mock = true, speed = 20, paused = false, startRel = 0 } = {}) {
@@ -101,7 +134,10 @@ export default function useReplayModel({ mock = true, speed = 20, paused = false
 
   useEffect(() => {
     let raf = 0, alive = true, stopLive = null;
-    getJSON(`${LIVE}/plant/clock`).then((lc) => {
+    // `?src=replay` (2026-12-05, the two-screen prototype) plays the recording with the mock verdict even
+    // when the live plant answers, so a page can show the mock incident.
+    const forceReplay = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("src") === "replay";
+    (forceReplay ? Promise.resolve(null) : getJSON(`${LIVE}/plant/clock`)).then((lc) => {
       if (!alive) return null;
       if (lc) { stopLive = startLive(ref.current, { setModel, setError, setLive, alive: () => alive }); return null; }
       return Promise.all([getReplay(), getClock()]);

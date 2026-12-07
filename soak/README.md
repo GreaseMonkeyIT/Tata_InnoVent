@@ -103,7 +103,7 @@ python3 soak/record.py report /var/tmp/visr-soak/<id> soak/report_template.html
 
 - A fresh deploy needs the engine warm-up (LOG-035) before PS0 is silent. Start the soak after that.
 - The first one-day run started on 2026-09-27 at 01:51. A power cut stopped it at 03:45, in cycle 2
-  (LOG-106). A full one-day run is still open.
+  (LOG-106). LOG-107 (2026-10-05) records a full one-day run.
 - Every fire and reset lands in the 2E audit ledger with the actor `soak`.
 - A run grows over a long run (a few MB of JSONL). It stays in `/var/tmp/visr-soak` on the box. An
   older run in `soak/runs/` is ignored by git.

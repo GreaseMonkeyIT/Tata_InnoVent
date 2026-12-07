@@ -304,3 +304,20 @@ def test_unmapped_slot_has_no_record():
     assert set(kept) == {"T"}
     rows = fleet.tag_rows([dict(r, **{k: None for k in fleet._TAG_KEYS if k not in r}) for r in table], kept)
     assert {r["tag"]: r["quality"] for r in rows} == {"A": "BAD", "T": "GOOD"}
+
+
+def test_a_stopped_cell_is_not_read_as_frozen():
+    # audit PL-8: a tripped motor holds a steady current, so the check runs only while a RUN output is TRUE
+    table = [{"tag": "A", "area": "iw", "signal": "AMPS"}, {"tag": "T", "area": "iw", "signal": "TEMP"}]
+    aged = {t: {"quality": "GOOD", "value": 1.0} for t in ("A", "T")}
+    stopped = {"A": {"signal": "AMPS", "raw": 2}, "T": {"signal": "TEMP", "raw": 300},
+               "R": {"signal": "RUN", "raw": 0}}
+    assert not fleet.any_run(stopped)
+    assert fleet.mark_field_stale(aged, table, 60.0, 10.0, fleet.any_run(stopped)) == aged
+    assert fleet.any_run({**stopped, "R2": {"signal": "RUN", "raw": 1}})
+    assert fleet.any_run({"A": {"signal": "AMPS", "raw": 2}})            # no RUN tag: judged as before
+    ch = {}
+    fleet.track_field(ch, stopped, 100.0)
+    assert fleet.field_frozen_for(ch, 130.0) == 30.0
+    fleet.track_field(ch, {**stopped, "R": {"signal": "RUN", "raw": 1}}, 125.0)   # the cell starts
+    assert fleet.field_frozen_for(ch, 130.0) == 5.0                    # the clock starts again

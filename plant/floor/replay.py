@@ -1,11 +1,15 @@
-"""Record a plant run for the 3D floor (2026-10-18): station states, a set of measured values and the
+"""Record a plant run for the 3D floor (2026-10-18): station states, a set of plant values and the
 line tracking events (tracking.py), as one JSON file that the floor prototype plays back.
 
   python plant/floor/replay.py --seed 3 --hours 4 --warmup-h 3 --out dashboard/public/floor/replay.json
 
-The recording holds what a line's control system has, nothing more:
+The recording holds the kinds of data that a line's control system has (the values are the plant's own,
+see below):
   - states: each station's own state or phase as its controller reports it (a change list)
-  - values: measured tags, every SAMPLE_S seconds after the warm-up
+  - values: a set of plant tags, every SAMPLE_S seconds after the warm-up. These are the plant's true
+    values (`p.tags()`), not the instrument readings: no bias, noise or resolution (audit LV-2). The
+    engine scores the instrument readings (`/samples` of the live plant service), so a value on the
+    floor can differ from the reading the engine saw by the instrument's error. No engine reads them.
   - events: reads and transfers of the tracked IDs (tracking.py), from the start of the run, so the
     player knows where every ID is at the first frame it shows
 A few states are not plant tags today; this file derives them from the station model and names the
@@ -128,6 +132,7 @@ class FloorRecorder:
         self.i = 0
         self.st_prev, self.states, self.rows, self.row_t = {}, [], [], []
         self.tags = None
+        self.trimmed = False
 
     def step(self):
         p, i = self.p, self.i
@@ -149,6 +154,25 @@ class FloorRecorder:
     def t0(self):
         return round(self.n_from * DT + SAMPLE_S, 1)
 
+    def trim(self, t_cut):
+        """Drop what a live service no longer serves (audit LV-3): the tracking events before plant time
+        t_cut, and the station states before it except the last state of each station, so a new player
+        still starts from the present states. The items stay in memory, because the tracker reads them to
+        keep a new ID unique; a trimmed recorder serves only the items that its events name or that are
+        on the floor. After a trim, Tracker.check() no longer applies (it counts every event)."""
+        from bisect import bisect_left
+        ev = self.tr.events
+        k = bisect_left(ev, t_cut, key=lambda e: e[0])
+        if k:
+            del ev[:k]
+        k = bisect_left(self.states, t_cut, key=lambda s: s[0])
+        if k:
+            last = {}
+            for s in self.states[:k]:
+                last[s[1]] = s
+            self.states = sorted(last.values(), key=lambda s: s[0]) + self.states[k:]
+        self.trimmed = True
+
     def segment(self, since=None):
         """The states, value rows and tracking events after plant time `since` (None: all), with the
         items they name. The rows of a segment are the samples after `since`, in order from its "t0"."""
@@ -162,7 +186,9 @@ class FloorRecorder:
         return {"states": st,
                 "values": {"tags": self.tags or [], "t0": self.row_t[k] if k < len(self.row_t) else None,
                            "dt": SAMPLE_S, "rows": self.rows[k:]},
-                "events": ev, "items": tr.items if since is None else {i: tr.items[i] for i in ids if i in tr.items},
+                "events": ev, "items": (tr.items if since is None and not self.trimmed else
+                                        {i: tr.items[i] for i in (ids | set(tr.where) if since is None else ids)
+                                         if i in tr.items}),
                 "t_end": round(self.p.t, 1)}
 
 

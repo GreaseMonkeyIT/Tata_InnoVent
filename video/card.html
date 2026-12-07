@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- card.html: a title card for the video (2026-12-06), served by serve.mjs at /card.
+     Query: t = title, s = subtitle, l = lines separated by "|", f = footer. Colors of the console's light
+     theme (dashboard/app/ui/styles/tokens.css). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VISR video card</title>
+<style>
+  :root { --page: #dde2e7; --ink: #262b31; --ink-strong: #14171b; --ink-muted: #4a5058; --brand: #12c6b3; --chrome: #1d2730; --grid: rgba(29, 39, 48, 0.05); }
+  html, body { margin: 0; height: 100%; background: var(--page); font-family: "Segoe UI", Arial, sans-serif; color: var(--ink); }
+  body { background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 24px 24px;
+    display: flex; flex-direction: column; justify-content: center; padding: 0 160px; box-sizing: border-box; }
+  .mark { font-family: Bahnschrift, "Segoe UI", Arial, sans-serif; font-weight: 700; font-size: 34px; color: var(--chrome); letter-spacing: 1px; }
+  .rule { width: 120px; height: 4px; background: var(--brand); margin: 18px 0 34px; }
+  h1 { font-size: 60px; line-height: 1.15; margin: 0 0 22px; color: var(--ink-strong); font-weight: 600; max-width: 1500px; }
+  .sub { font-size: 30px; color: var(--ink-muted); max-width: 1500px; line-height: 1.35; }
+  ul { margin: 36px 0 0; padding: 0; list-style: none; font-size: 30px; line-height: 1.5; max-width: 1550px; }
+  li { padding-left: 34px; position: relative; margin-bottom: 10px; }
+  li::before { content: ""; position: absolute; left: 0; top: 0.62em; width: 14px; height: 4px; background: var(--brand); }
+  .foot { position: fixed; bottom: 56px; left: 160px; font-size: 22px; color: var(--ink-muted); }
+</style>
+</head>
+<body>
+  <div class="mark">VISR</div>
+  <div class="rule"></div>
+  <h1 id="t"></h1>
+  <div class="sub" id="s"></div>
+  <ul id="l"></ul>
+  <div class="foot" id="f"></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  document.getElementById("t").textContent = q.get("t") || "";
+  document.getElementById("s").textContent = q.get("s") || "";
+  document.getElementById("f").textContent = q.get("f") || "";
+  for (const x of (q.get("l") || "").split("|").filter(Boolean)) { const li = document.createElement("li"); li.textContent = x; document.getElementById("l").appendChild(li); }
+</script>
+</body>
+</html>

@@ -67,6 +67,15 @@ def test_task_load_compiles_first_and_keeps_the_old_task_on_error(ctl):
     assert rt.image.qw[0] == 9
 
 
+def test_task_load_answers_400_for_a_deep_source(ctl):
+    # audit PL-2: a deep source used to raise RecursionError, and PUT /task gave no HTTP answer at all
+    rt, port = ctl
+    deep = program("    a : INT;", "a := " + " + ".join(["1"] * 1500) + ";")
+    code, body = call(port, "PUT", "/task", {"st": deep}, token="secret")
+    assert code == 400 and body["line"] and "levels deep" in body["error"]
+    assert rt.task.name == "seven" and rt.state == "RUN"
+
+
 def test_enrollment_body_headers_and_kick(capture):
     rt = make_runtime(GOOD, {"task": "seven", "cell": {"name": "c1", "rail": "psu-c", "machines": [
         {"name": "pack-conveyor-1", "prefix": "pack-conveyor"}]}}, profile="generic-iec")

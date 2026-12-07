@@ -1,0 +1,125 @@
+/* Energy and maintenance (2026-12-05): a utilitarian page of boxed windows on the engineering grid. It fills
+   the window: the rows share the height, and each table scrolls inside its window. Below about 1000 px of
+   height the page scrolls instead, so no table gets too small to read. Industrial theme of tokens.css. */
+html, body { background: var(--page); }
+.eapp { position: fixed; inset: 0; display: grid; grid-template-rows: 46px minmax(0, 1fr); background: var(--page);
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 24px 24px; }
+.eapp .win { position: relative; }
+.eapp .win.top { display: flex; align-items: center; gap: 22px; padding: 0 20px; height: 46px; }
+.eapp .win.top .clock { font-size: var(--fs-value); }
+.eapp a.cmd { text-decoration: none; }
+.eapp a.cmd:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.egrid { overflow: auto; padding: 14px 16px 16px; display: grid; gap: 12px;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: max-content minmax(260px, 1fr) minmax(260px, 1fr) clamp(220px, 26vh, 300px) max-content;
+  grid-template-areas: "today today base" "loads maint mach" "plan plan months" "gf gf bill" "notes notes notes"; }
+.g-today { grid-area: today; } .g-base { grid-area: base; } .g-loads { grid-area: loads; } .g-maint { grid-area: maint; } .g-mach { grid-area: mach; }
+.g-bill { grid-area: bill; } .g-plan { grid-area: plan; } .g-months { grid-area: months; } .g-gf { grid-area: gf; } .enotes { grid-area: notes; }
+@media (max-width: 1400px) {
+  .egrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: max-content max-content repeat(4, minmax(300px, 46vh)) clamp(220px, 30vh, 300px) max-content;
+    grid-template-areas: "today today" "base base" "loads maint" "mach bill" "plan plan" "months months" "gf gf" "notes notes"; }
+}
+/* the top row sizes to its content: no inner scroll (flex: 1 would count it as zero height) */
+.ew.g-today > .wb, .ew.g-base > .wb { flex: 0 0 auto; overflow: visible; }
+.ew.g-today, .ew.g-base { min-height: min-content; }   /* .ew's min-height 0 lets an auto row shrink to nothing */
+.et.base td { white-space: normal; }
+.et.base td:first-child, .et.base td.r { white-space: nowrap; }
+.et.base b { font-size: var(--fs-value); color: var(--ink-strong); }
+.g-plan .et td.wrap { min-width: 240px; }
+
+.ew { display: flex; flex-direction: column; min-height: 0; }
+.ew > .wh .meta { overflow: hidden; text-overflow: ellipsis; }
+.ew > .wb { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 10px; }
+.g-today > .wb { padding: 10px 14px; }
+
+/* today: a row of key values */
+.kpis { display: flex; flex-wrap: wrap; gap: 8px 32px; }
+.kpi { min-width: 120px; }
+.kl { font-size: var(--fs-label); color: var(--ink-muted); }
+.kv { display: flex; align-items: baseline; gap: 6px; }
+.kv b { font-size: var(--fs-value); color: var(--ink-strong); }
+.kv b.warn { color: var(--warn-text); }
+.kv b.alarm { color: var(--alarm-text); }
+.kv .glyph { align-self: center; }
+
+/* tables: no grid lines, hairline rows, tabular numbers, a sticky head */
+.et { width: 100%; border-collapse: collapse; font-size: var(--fs-label); }
+.et th { position: sticky; top: 0; background: var(--win-solid); text-align: left; font-weight: 600; color: var(--ink-muted); padding: 7px 8px 5px; border-bottom: 1px solid var(--win-border); white-space: nowrap; z-index: 1; }
+.et td { padding: 4px 8px; border-bottom: 1px solid var(--hairline); color: var(--ink); white-space: nowrap; vertical-align: top; }
+.et td.wrap { white-space: normal; }
+.et .r { text-align: right; }
+.et tr.dim td { color: var(--ink-muted); }
+.et tr.tot td { font-weight: 700; color: var(--ink-strong); border-top: 1px solid var(--win-border); border-bottom: 0; }
+.et tbody tr:hover td { background: var(--hover-tint); }
+.et.compact td { padding: 3px 8px; }
+.et .glyph { vertical-align: -1px; }
+.warn-t { color: var(--warn-text) !important; font-weight: 700; }
+.alarm-t { color: var(--alarm-text) !important; font-weight: 700; }
+.note { font-size: var(--fs-xs); color: var(--ink-muted); margin: 6px 8px 10px; }
+
+/* the Grafana strip */
+.g-gf { padding: 0; }
+.gfrow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 100%; }
+.gfc { display: flex; flex-direction: column; min-width: 0; border-left: 1px solid var(--win-border); }
+.gfc:first-child { border-left: 0; }
+.gfc > .wh { display: flex; align-items: center; height: 30px; padding: 0 12px; background: var(--head); color: var(--head-ink); font-family: var(--font-head); font-weight: 600; border-bottom: 1px solid var(--hairline); }
+.gf { flex: 1; width: 100%; border: 0; display: block; }
+.gf-off { padding: 12px 14px; color: var(--ink-muted); font-size: var(--fs-label); }
+.enotes { font-size: var(--fs-xs); color: var(--ink-muted); padding: 2px 4px; }
+.enotes p { margin: 2px 0; }
+
+/* the views (2026-12-06): Flows and Comparisons fill the page under the top bar */
+.eapp .choice sup { font-size: var(--fs-xs); color: var(--ink-muted); margin-left: 3px; }
+.fgrid { padding: 14px 16px 16px; display: grid; gap: 12px; min-height: 0; grid-template-columns: minmax(0, 1fr) 400px; }
+.flow-wb { display: flex; padding: 6px 10px 10px; }
+svg.flows { width: 100%; height: 100%; display: block; }
+svg.flows .band { fill: var(--ink); opacity: 0.16; transition: d 1.1s ease-in-out, opacity 0.6s; }
+svg.flows .band:hover { opacity: 0.32; }
+svg.flows .band.loss { opacity: 0.32; }
+svg.flows .band.fed, svg.flows .band.solar { fill: var(--brand); opacity: 0.32; }
+svg.flows .band.saved { fill: none; stroke: var(--ink-muted); stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.9; }
+svg.flows .node rect { fill: var(--ink-strong); transition: y 1.1s ease-in-out, height 1.1s ease-in-out; }
+svg.flows .node.plan rect { fill: var(--ink-muted); }
+svg.flows .lbl { transition: transform 1.1s ease-in-out, opacity 0.6s; }
+svg.flows text { font-family: var(--font); paint-order: stroke; stroke: var(--page); stroke-width: 4px; stroke-linejoin: round; }
+svg.flows .nl { font-size: 15px; font-weight: 600; fill: var(--ink-strong); }
+svg.flows .nv { font-size: 13px; fill: var(--ink-muted); }
+.g-fside .wb { padding: 10px 14px; font-size: var(--fs-body); line-height: 1.45; }
+.g-fside p { margin: 10px 0; }
+.frow { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+.frow > .muted { width: 64px; font-size: var(--fs-label); }
+.frow .kk { font-size: var(--fs-xs); color: var(--ink-muted); border: 1px solid var(--win-border); padding: 0 5px; }
+.cgrid { padding: 14px 16px 16px; display: grid; gap: 12px; min-height: 0; overflow: auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: minmax(260px, 1.15fr) minmax(220px, 1fr) minmax(220px, 1fr);
+  grid-template-areas: "months months table" ". . ." ". . ."; }
+.c-months { grid-area: months; } .c-table { grid-area: table; }
+.gfw { padding: 0; }
+.gfw > .gf { flex: 1; min-height: 0; }
+.c-table .small { font-size: var(--fs-xs); }
+.c-table tr.first td { border-top: 1px solid var(--win-border); }
+svg.flows .band.zero { opacity: 0; }
+
+/* visual cues in place of text (2026-12-06): arrows and colour against the model, bars for shares */
+:root { --better: #1f7a3a; --worse: #b30d27; }
+:root[data-theme="dark"] { --better: #4cc274; --worse: #ff5a64; }
+.trend { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.trend.better { color: var(--better); }
+.trend.worse { color: var(--worse); }
+.trend.flat { color: var(--ink); }
+.hbar { display: inline-block; height: 8px; background: var(--track); vertical-align: middle; position: relative; }
+.hbar > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ink-muted); }
+.hbar.warn > i { background: var(--warn); }
+.hbar.alarm > i { background: var(--alarm); }
+.kv .hbar { margin-left: 8px; align-self: center; }
+.et tr.met td { font-weight: 600; color: var(--ink-strong); }
+.eapp .win.top .stale { display: inline-flex; align-items: center; gap: 6px; color: var(--chrome-ink); }
+.flegend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 12px; font-size: var(--fs-label); color: var(--ink-muted); }
+.flegend span { display: inline-flex; align-items: center; gap: 6px; }
+.flegend .sw { display: inline-block; width: 18px; height: 10px; }
+.flegend .sw.grid { background: var(--ink); opacity: 0.25; }
+.flegend .sw.fed { background: var(--brand); opacity: 0.45; }
+.flegend .sw.loss { background: var(--ink); opacity: 0.45; }
+.flegend .sw.saved { border: 1px dashed var(--ink-muted); }
+.cmpnote { margin: 10px 8px; font-size: var(--fs-body); }

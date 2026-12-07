@@ -205,3 +205,8 @@ def test_the_compressor_root_proposal_is_a_stop_and_the_chiller_gets_none():
     assert fleet.proposals(g_ch, _utilities(), plant, 55) == []
     cards = {"root": [], "edges": [], "incipient": [{"pod": "compressor-1", "class": "trip", "eta_s": 60.0}]}
     assert fleet.proposals(cards, _utilities(), plant, 55) == []
+
+
+def test_name_pattern_refuses_a_trailing_newline():
+    # audit PL-1: Kubernetes refuses the name later, after the plant-sim cell is made
+    assert fleet.NAME_RE.match("plc-ab") and not fleet.NAME_RE.match("plc-ab\n")

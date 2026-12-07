@@ -10,6 +10,8 @@
 # To set a new password: delete the Secret, run this script, then restart deploy/openplc in ns plant.
 # A restart opens the trip loop for about one minute, so do it only while no fault runs.
 set -euo pipefail
+# audit DP-1: the overhaul tree never acts on the main stack (see ../.visr-overhaul)
+[ -f "$(cd "$(dirname "$0")/.." && pwd)/.visr-overhaul" ] && { echo "$(basename "$0"): refused in the overhaul tree: it would act on the main stack (.visr-overhaul, audit DP-1). Run it from the main folder." >&2; exit 3; }
 export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
 NS=plant
 SECRET=openplc-auth

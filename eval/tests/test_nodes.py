@@ -929,3 +929,19 @@ def test_fit_days_and_limit_days_do_not_meet():
     # another split of the training runs can share days, and the campaign says so
     fit3, cal3 = N.fit_and_calibration(train, "fit3")
     assert N.shared_days(fit3, cal3)
+
+
+def test_the_seed_layout_is_guarded():
+    # audit EV-1: a fault or run past its block would reuse the seeds of the next block
+    import pytest as _pt
+    from eval import nodes as _N
+    assert _N.fault_run("validation", 15, 999, "F16", 6.0)[0] == 60000 + 16000 + 999
+    for j, i in ((16, 0), (0, 1000), (-1, 0)):
+        with _pt.raises(ValueError):
+            _N.fault_run("validation", j, i, "F1", 6.0)
+    with _pt.raises(SystemExit):
+        _N.main(["--fault-runs", "1001", "--splits", "validation"])
+    # audit EV-2: blind trials of the tuning split would land on validation days
+    from eval import blind as _B
+    with _pt.raises(SystemExit):
+        _B.main(["score", "no-such-folder", "--split", "tuning", "--trials", "5"])

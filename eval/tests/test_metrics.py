@@ -73,3 +73,15 @@ def test_cards_use_the_pass_clock_after_an_onset():
     ps = [Pass(1000.0 + 10.0 * i, [], [("m1", 120.0)]) for i in range(5)]
     r = score_fault_run(ps, onset_t=1000.0, truth="m1", watch_s=600.0, trips={"m1": 1130.0})
     assert r["cards"]["covered"]["m1"]["lead_s"] == 130.0
+
+
+def test_harness_report_counts_the_crashed_trials():
+    # audit EV-3: a crashed trial was dropped from the report without a count
+    from eval.harness import report_md
+    meta = {"engine": "v1", "split": "tuning", "date": "2026-12-05", "settings_hash": "h",
+            "git": {"commit": "abcdef1234", "branch": "b", "dirty": False}, "planned": 5,
+            "failed": [{"scenario": "PS1", "seed": 10001, "error": "RuntimeError()"}]}
+    s = {"by_scenario": {}, "overall": None,
+         "false_alarms": {"per_hour": None, "episodes": 0, "calm_hours": 0.0, "calm_runs_with_any": 0, "calm_runs": 0},
+         "cards": {"precision": None, "recall": None, "lead_median_s": None, "eta_mae_s": None}}
+    assert "Crashed trials: 1 of 5" in report_md(meta, s)

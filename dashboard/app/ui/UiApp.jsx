@@ -13,8 +13,29 @@ import { BY_NAME, MACHINES } from "../floor/layout";
 import Glyph from "./Glyph";
 import FloorHud from "./FloorHud";
 import useReplayModel, { timeOf } from "./useReplayModel";
+import { useScreens } from "./sync";
+import { isDemo, pageQuery, pageTarget, ring, useKeys } from "./keys";
+import GoTo from "./GoTo";
 import { AREAS, HOLD_S, VITAL, bandLevel, cap, fmt, label, unitOf, vitalLabel } from "./data/model";
-import { OVERLAYS, buildOverlay } from "./data/networks";
+import { LENSES, OVERLAYS, buildLens, buildOverlay } from "./data/networks";
+
+const ALL_OVERLAYS = [...OVERLAYS, ...LENSES];
+const isLens = (k) => LENSES.some(([x]) => x === k);
+// the energy ledger for the lenses: today every 10 s, the owner's view every 30 s (null without the live plant)
+function useLedger(on) {
+  const [L, setL] = useState({ today: null, owner: null });
+  useEffect(() => {
+    if (!on) return undefined;
+    let alive = true;
+    const get = (u) => fetch(u, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const t = async () => { const today = await get("/api/live/energy/today"); if (alive) setL((s) => ({ ...s, today })); };
+    const o = async () => { const owner = await get("/api/live/energy/owner"); if (alive) setL((s) => ({ ...s, owner })); };
+    t(); o();
+    const a = setInterval(t, 10000), b = setInterval(o, 30000);
+    return () => { alive = false; clearInterval(a); clearInterval(b); };
+  }, [on]);
+  return L;
+}
 
 const DRAWERS = [["stations", "Stations"], ["events", "Events"], ["parts", "Parts"], ["tags", "Tags"], ["trends", "Trends"], ["energy", "Energy"], ["legend", "Legend"]];
 const HOT = 6;                      // drawers 1 to 6 have a hotkey
@@ -46,7 +67,9 @@ export default function UiApp() {
   const mockOn = D.live ? false : D.server ? D.server.mock : mock;     // live: the engine's verdict, never a mock
   const scene = useRef(null);
   const seen = useRef({});
-  const ov = overlay && m ? buildOverlay(overlay, m) : null;
+  const ledger = useLedger(!!D.live);
+  const overlayOf = (k) => (isLens(k) ? buildLens(k, ledger, (id) => !!BY_NAME[id]) : buildOverlay(k, m));
+  const ov = overlay && m ? overlayOf(overlay) : null;
   const pickOverlay = (k) => { setOverlay((o) => (o === k ? null : k)); setShow(null); };
 
   useEffect(() => { document.documentElement.dataset.theme = theme; keep("visr.theme", theme); }, [theme]);
@@ -74,23 +97,52 @@ export default function UiApp() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer, show, overlay]);                                 // eslint-disable-line react-hooks/exhaustive-deps
+  // the letter keys (keys.js, 2026-12-06): t theme, o the next overlay, l the next lens, r turns the
+  // camera slowly around the plant; the rest click a [data-key] control (f, i, a, e, m)
+  const cycle = (list, label) => {
+    const ks = list.map(([k]) => k), i = ks.indexOf(overlay);
+    const next = i < 0 ? ks[0] : i === ks.length - 1 ? null : ks[i + 1];
+    setOverlay(next); setShow(null);
+    if (isDemo()) setTimeout(() => ring(document.querySelector(`[aria-label="${label}"] button[aria-pressed="true"]`) || document.querySelector(`[aria-label="${label}"]`)), 60);
+  };
+  useKeys((k) => {
+    if (k === "t") { setTheme((x) => (x === "dark" ? "light" : "dark")); return true; }
+    if (k === "o") { cycle(OVERLAYS, "overlay"); return true; }
+    if (k === "l") { cycle(LENSES, "lens"); return true; }
+    if (k === "r") { const s = scene.current; if (s) s.controls.autoRotate = !s.controls.autoRotate; return true; }
+    return false;
+  });
 
   // follow alarms: a NEW root cause eases the camera to the chain (not while the operator moves it)
   const focusOn = useRef(null);
-  const rootKey = m?.verdict?.state === "incident" ? `${m.verdict.root}@${m.verdict.opened}` : null;
+  const newest = m?.verdict?.newest || m?.verdict;
+  const rootKey = m?.verdict?.state === "incident" ? `${newest.root}@${newest.opened}` : null;   // a new incident moves the camera
   useEffect(() => { if (rootKey && rootKey !== focusOn.current) { focusOn.current = rootKey; if (follow) scene.current?.frame(m.focus); } }, [rootKey]);   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const s = scene.current; if (!s || !m) return;
     s.setRoles(m.roles); s.setFocusSet(show ? show.ids : ov ? ov.members : []); s.select(sel);
   });
   // a new overlay frames its members (the operator can move the camera after that)
-  useEffect(() => { if (overlay && m) scene.current?.frame(buildOverlay(overlay, m).members, { force: true }); }, [overlay, !!m]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // a lens frames once the ledger has answered (its members come from the ledger)
+  const ovCount = ov?.members.length || 0;
+  useEffect(() => { if (overlay && m && ovCount) scene.current?.frame(overlayOf(overlay).members, { force: true }); }, [overlay, !!m, ovCount > 0]);   // eslint-disable-line react-hooks/exhaustive-deps
   // the URL can open the floor view (show=1), for the screenshots
   const showDone = useRef(false);
   useEffect(() => { if (u.get("show") && !showDone.current && m?.verdict.state === "incident" && scene.current) { showDone.current = true; showOn(m.verdict.root); } });   // eslint-disable-line react-hooks/exhaustive-deps
   // what the operator has seen in a drawer: the dock's attention tick shows only for newer entries
   useEffect(() => { if (drawer && m) seen.current[drawer] = m.t; }, [drawer, m]);
   useEffect(() => { if (areaFocus && drawer === "stations") document.getElementById(`area-${areaFocus}`)?.scrollIntoView({ block: "start" }); }, [areaFocus, drawer]);
+  // the two screens (2026-12-05 prototype, sync.js): a machine picked on the plant map opens here, and
+  // the acknowledgments are shared. A pick on this floor goes to the map.
+  const send = useScreens((msg) => {
+    if (msg.type === "select") {
+      setSel(msg.name || null);
+      if (msg.name) { setDrawer("inspect"); scene.current?.frame([msg.name], { force: true }); }
+    }
+    if (msg.type === "ack" && m) for (const c of m.cards) if (c.station === msg.station && c.needsAck) D.ack(c.key);
+  });
+  const pickHere = (id) => { setSel(id); send({ type: "select", name: id }); };
+  const ackHere = (key) => { D.ack(key); send({ type: "ack", station: key.split("@")[0] }); };
 
   if (D.error) return <div className="floor-wait">{D.live ? `The live plant stopped: ${D.error}.` : `Recording not found: ${D.error}. Run plant/floor/replay.py first.`}</div>;
 
@@ -119,38 +171,39 @@ export default function UiApp() {
   return (
     <Gf.Provider value={gf}>
     <div className={`app${ui.opaque ? " opaque" : ""}`}>
-      <FloorMap D={D} sceneRef={scene} floorTheme={floorTheme} onPick={(h) => setSel(h?.id || null)} onHover={(h) => setHover(h?.id || null)} />
+      <FloorMap D={D} sceneRef={scene} floorTheme={floorTheme} onPick={(h) => pickHere(h?.id || null)} onHover={(h) => setHover(h?.id || null)} />
       {m && <FloorHud sceneRef={scene} markers={markers} names={ui.names ? MACHINES.map((x) => x.name) : []} sel={selInfo} hover={hoverInfo} onInspect={inspect}
         links={show?.from ? show.to.map((to) => ({ from: show.from, to, text: show.medium, dashed: true })) : ov ? ov.links : []} labels={ov ? ov.labels : []} />}
       {(show || ov) && (
         <div className="win notice" role="status">
-          <b>{show ? `Showing: ${show.medium ? `${show.medium} path` : show.ids.join(", ")}` : OVERLAYS.find(([k]) => k === overlay)[1]}</b>
-          {ov && <span className="n">{ov.note} The lines are a schematic.</span>}
+          <b>{show ? `Showing: ${show.medium ? `${show.medium} path` : show.ids.join(", ")}` : `${isLens(overlay) ? "Lens: " : ""}${ALL_OVERLAYS.find(([k]) => k === overlay)[1]}`}</b>
+          {ov && isLens(overlay) && <a className="cmd" href={`/energy${pageQuery(theme)}`} target={pageTarget("visr-energy")}>Energy and maintenance</a>}
           <button className="cmd" onClick={() => { setShow(null); setOverlay(null); }}>Close</button><span className="muted">Esc</span>
         </div>
       )}
       <Tips />
+      <GoTo names={MACHINES.map((x) => x.name)} onGo={(id) => { pickHere(id); inspect(id); scene.current?.frame([id], { force: true }); }} />
       <Top m={m} rep={rep} theme={theme} setTheme={setTheme} drawer={drawer} toggle={toggle} follow={follow} setFollow={setFollow}
         paused={paused} setPaused={setPaused} speed={speed} setSpeed={setSpeed} mock={mockOn} server={D.server} live={D.live} overlay={overlay} pickOverlay={pickOverlay} />
       {m && <Verdict m={m} inspect={inspect} pick={setSel} showOn={showOn} />}
       {m && !drawer && cards.length > 0 && (
-        <section className="attn win" aria-label="attention">
+        <section className="attn win" aria-label="attention" data-spot>
           <div className="wh">Attention<span className="sp" /><span className="meta">{cards.filter((c) => c.state === "active").length} abnormal</span></div>
           <div className="wb">
-            {cards.slice(0, MAX_ITEMS).map((c) => <Item key={c.key} c={c} m={m} rep={rep} mock={mockOn} ack={D.ack} inspect={inspect} showOn={showOn} />)}
+            {cards.slice(0, MAX_ITEMS).map((c) => <Item key={c.key} c={c} m={m} rep={rep} mock={mockOn} ack={ackHere} inspect={inspect} showOn={showOn} />)}
             {cards.length > MAX_ITEMS && <button className="cmd more" onClick={() => toggle("events")}>{cards.length - MAX_ITEMS} more in Events</button>}
           </div>
         </section>
       )}
       {m && (
-        <footer className="bottom win" aria-label="vitals">
+        <footer className="bottom win" aria-label="vitals" data-spot>
           <div className="vit"><Vitals m={m} sel={sel} inspect={inspect} openArea={(id) => { setAreaFocus(id); setDrawer("stations"); }} /></div>
           <Dock drawer={drawer} toggle={toggle} ticks={ticks} />
         </footer>
       )}
       {m && drawer && (
         <Drawer kind={drawer} chamfer={ui.chamfer} m={m} rep={rep} mock={mockOn} server={D.server} live={D.live} sel={sel} pick={setSel}
-          inspect={inspect} showOn={showOn} ack={D.ack} close={() => setDrawer(null)} ui={ui} setUi={setUi} setMock={setMock} openEvents={() => toggle("events")} />
+          inspect={inspect} showOn={showOn} ack={ackHere} close={() => setDrawer(null)} ui={ui} setUi={setUi} setMock={setMock} openEvents={() => toggle("events")} />
       )}
     </div>
     </Gf.Provider>
@@ -202,7 +255,7 @@ const Gf = createContext({ on: false, theme: "light" });
 function GrafanaPanel({ tag, title, minutes = 15, height = 140 }) {
   const { on, theme } = useContext(Gf);
   const src = `/grafana/d-solo/visr-console/visr-console?orgId=1&panelId=1&var-tag=${encodeURIComponent(tag)}&var-title=${encodeURIComponent(title || tag)}&from=now-${minutes}m&to=now&refresh=5s&theme=${theme}`;
-  if (!on) return <div className="gf-off">The graph is a Grafana panel. Grafana runs with the preview on forge (deploy/console-preview.sh).</div>;
+  if (!on) return <div className="gf-off">Grafana not reachable</div>;
   return <iframe className="gf" src={src} height={height} title={`${title || tag}, Grafana`} />;
 }
 const gfTitle = (tag) => `${vitalLabel(tag)}${unitOf(tag) ? `, ${unitOf(tag)}` : ""}`;
@@ -235,15 +288,21 @@ function FloorMap({ D, sceneRef, floorTheme, onPick, onHover, onDown }) {
 
 // ── top bar: a solid window, text controls ──────────────────────────────────────────────────────
 function Top({ m, rep, theme, setTheme, drawer, toggle, follow, setFollow, paused, setPaused, speed, setSpeed, mock, server, live, overlay, pickOverlay }) {
-  const status = live ? (live.warming ? "Live plant, warming up" : `Live plant (day ${live.seed}), the engine's verdict`)
-    : `${server ? "Plant recording, replayed live" : "Plant recording, not live"}${mock ? ". Mock verdict" : ""}`;
+  const status = live ? (live.reconnect ? `Live plant: reconnecting (${live.reconnect})`
+    : live.warming ? "Live plant, warming up"
+    : live.stale ? `Live plant (day ${live.seed}): no new data for more than 15 s`
+    : "Live")
+    : `Recording${mock ? ", mock verdict" : ""}`;
   return (
     <header className="top win">
       <span className="brand">VISR</span>
       <Choice label="mode" items={[["live", "Live"], ["energy", "Energy"]]} value={drawer === "energy" ? "energy" : "live"} onChange={(k) => { if ((k === "energy") !== (drawer === "energy")) toggle("energy"); }} />
       <span className="status">{status}</span>
       <span className="ovl"><span className="muted">Overlay</span><Choice label="overlay" items={OVERLAYS} value={overlay} onChange={pickOverlay} /></span>
+      <span className="ovl"><span className="muted">Lens</span><Choice label="lens" items={LENSES} value={overlay} onChange={pickOverlay} /></span>
       <span className="sp" />
+      <a className="cmd" href={`/map${pageQuery(theme)}`} data-key="m" data-hint="Plant map, key M">Plant map</a>
+      <a className="cmd" href={`/energy${pageQuery(theme)}`} target={pageTarget("visr-energy")} data-key="e" data-hint="Energy and maintenance, key E">Energy and maintenance</a>
       <label className="check"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />Follow alarms</label>
       <Choice label="theme" items={[["light", "Light"], ["dark", "Dark"]]} value={theme} onChange={setTheme} />
       {!server && !live && (
@@ -264,11 +323,30 @@ function Verdict({ m, inspect, pick, showOn }) {
   if (v.state === "steady") {
     const last = [...m.events].reverse().find((e) => e.sev !== "info");
     return (
-      <section className="verdict win" aria-label="verdict">
+      <section className="verdict win" aria-label="verdict" data-spot>
         <div className="wh">Verdict</div>
         <div className="wb">
           <div className="v-calm"><Glyph st="ok" size={14} title="normal" />All stations normal</div>
-          <div className="v-sub">{last ? `Last abnormal event: ${last.who}, ${last.text}, ${ago(m.t - last.t)} ago` : "No abnormal event in this recording so far"}</div>
+          {last && <div className="v-sub">Last: {last.who}, {ago(m.t - last.t)} ago</div>}
+        </div>
+      </section>
+    );
+  }
+  // no verdict (audit CO-1): the engine does not answer, stopped, warms up or is behind; or machines are
+  // in alarm before it names a root. Never "All stations normal" in these states.
+  if (v.state !== "incident" && v.state !== "recovering") {
+    const glyph = v.state === "warming" ? "idle" : v.state === "behind" ? "warn" : "alarm";
+    return (
+      <section className="verdict win" aria-label="verdict" data-spot>
+        <div className="wh">Verdict</div>
+        <div className="wb">
+          <div className="v-status">{v.title}</div>
+          <div className="v-who"><Glyph st={glyph} size={20} blink={glyph === "alarm"} title={v.title} />
+            {v.state === "unnamed" && v.affected.length
+              ? v.affected.map((a) => <span key={a} className="name" onClick={() => inspect(a)}>{a} </span>)
+              : <span className="muted">no verdict</span>}
+          </div>
+          <p className="v-text">{v.text}</p>
         </div>
       </section>
     );
@@ -276,21 +354,44 @@ function Verdict({ m, inspect, pick, showOn }) {
   const inc = v.state === "incident";
   const rootItem = m.cards.find((c) => c.station === v.root);
   return (
-    <section className="verdict win" aria-label="verdict">
+    <section className="verdict win" aria-label="verdict" data-spot>
       <div className="wh">Verdict</div>
       <div className="wb">
       <div className="v-status">{inc ? `Root cause found, since ${ago(m.tRel - v.opened)}` : `Recovering, found ${ago(m.tRel - v.opened)} ago`}</div>
-      <div className="v-who"><Glyph st={inc ? "alarm" : "recover"} size={20} blink={!!rootItem?.blink} /><span className="name" onClick={() => inspect(v.root)}>{v.root}</span></div>
+      <div className="v-who"><Glyph st={inc ? "alarm" : "recover"} size={20} blink={!!rootItem?.blink} />
+        {(v.candidates || [v.root]).map((r, k) => <span key={r}>{k > 0 && <span className="muted"> or </span>}<span className="name" onClick={() => inspect(r)}>{r}</span></span>)}
+      </div>
       <div className="v-chain">
         <span className="name" onClick={() => pick(v.root)}>{v.root}</span><span className="arrow">→</span><span>{v.medium}</span><span className="arrow">→</span>
         {v.affected.length ? v.affected.map((a) => <span key={a}><Glyph st={inc ? "warn" : "recover"} size={14} /> <span className="name" onClick={() => pick(a)}>{a}</span></span>) : <span className="muted">no station affected yet</span>}
       </div>
-      <p className="v-text">{inc ? v.text : v.recoverText}</p>
       <div className="v-strength" data-hint="Strength is the weight of the evidence, not a probability"><span>Strength {Math.round(v.strength * 100)} %</span><span className="bar"><i style={{ width: `${v.strength * 100}%` }} /></span></div>
       {inc && <p className="v-todo"><b>What to do: </b>{v.todo}</p>}
-      <div className="cmds"><button className="cmd" onClick={() => showOn(v.root)}>Show on the floor</button><button className="cmd" onClick={() => inspect(v.root)}>Inspect</button></div>
+      <div className="cmds"><button className="cmd" data-key="f" onClick={() => showOn(v.root)}>Show on the floor</button><button className="cmd" data-key="i" onClick={() => inspect(v.root)}>Inspect</button></div>
+      {v.others?.length > 0 && <OtherIncidents others={v.others} m={m} inspect={inspect} showOn={showOn} />}
       </div>
     </section>
+  );
+}
+
+// the other open incidents (2026-12-06, audit C-1): each with its root, path and first action. The newest
+// comes first; one opened in the last 10 min is marked new. Key N inspects the newest.
+const NEW_S = 600;
+function OtherIncidents({ others, m, inspect, showOn }) {
+  return (
+    <div className="v-others">
+      <div className="v-oh">Also open: {others.length} more incident{others.length > 1 ? "s" : ""}</div>
+      {others.map((o, k) => (
+        <div key={o.id ?? o.root} className="v-other">
+          <div className="v-who small"><Glyph st={o.state === "incident" ? "alarm" : "recover"} size={14} />
+            {(o.candidates || [o.root]).map((r, j) => <span key={r}>{j > 0 && <span className="muted"> or </span>}<span className="name" onClick={() => inspect(r)}>{r}</span></span>)}
+            <span className="muted">{o.state === "incident" ? "root cause" : "recovering"}, found {ago(Math.max(0, m.tRel - o.opened))} ago{m.tRel - o.opened < NEW_S ? ", new" : ""}</span></div>
+          <div className="v-chain small">{o.root}<span className="arrow">→</span>{o.medium}{o.affected.length ? <><span className="arrow">→</span>{o.affected.join(", ")}</> : null}</div>
+          {o.state === "incident" && <p className="v-todo small"><b>What to do: </b>{o.todo}</p>}
+          <div className="cmds"><button className="cmd" data-key={k === 0 ? "n" : undefined} onClick={() => inspect(o.root)}>Inspect</button><button className="cmd" onClick={() => showOn(o.root)}>Show on the floor</button></div>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -321,7 +422,7 @@ function Item({ c, m, rep, mock, ack, inspect, showOn }) {
         </>
       )}
       <div className="cmds">
-        {c.needsAck && <button className="btn" onClick={() => ack(c.key)}>Acknowledge</button>}
+        {c.needsAck && <button className="btn" data-key="a" onClick={() => ack(c.key)}>Acknowledge</button>}
         <button className="cmd" onClick={() => inspect(c.station)}>Inspect</button>
         <button className="cmd" onClick={() => showOn(c.station)}>Show on the floor</button>
       </div>
@@ -375,7 +476,7 @@ function Drawer({ kind, chamfer, m, rep, mock, server, live, sel, pick, inspect,
   const st = kind === "inspect" && m.stations[sel];
   const now = m.cards.filter((c) => !c.leaving);
   return (
-    <aside className={`drawer win${kind === "energy" ? " wide" : ""}${chamfer ? " chamfer" : ""}`} aria-label={titles[kind]}>
+    <aside className={`drawer win${kind === "energy" ? " wide" : ""}${chamfer ? " chamfer" : ""}`} aria-label={titles[kind]} data-spot>
       <div className="wh">
         <h2>{st && <Glyph st={st.glyph} size={16} />}{titles[kind]}</h2>
         <button className="x" onClick={close} data-hint="Close, Esc" aria-label="Close"><Cross /></button>
@@ -408,7 +509,7 @@ function AbnormalNow({ cards, m, ack, inspect, showOn, openEvents }) {
             <span><b className="name" onClick={() => inspect(c.station)}>{c.station}</b> <span className="muted">{p.role}</span></span>
             <span className={`v ${p.lvl || ""}`}>{p.tag ? <>{fmt(p.v, p.tag)}<span className="u">{unitOf(p.tag)}</span></> : ""}</span>
             <span className="w">{p.what}, since {ago(m.t - c.since)}</span>
-            <span className="cmds">{c.needsAck && <button className="btn" onClick={() => ack(c.key)}>Acknowledge</button>}<button className="cmd" onClick={() => showOn(c.station)}>Show on the floor</button></span>
+            <span className="cmds">{c.needsAck && <button className="btn" data-key="a" onClick={() => ack(c.key)}>Acknowledge</button>}<button className="cmd" onClick={() => showOn(c.station)}>Show on the floor</button></span>
           </div>
         );
       })}
@@ -566,20 +667,18 @@ function Energy({ m, rep }) {
   if (!e) return null;
   return (
     <div>
-      <div className="lede">Energy of this recording window ({e.hours.toFixed(1)} h). The energy ledger fills this view later (ideas.md section 21).</div>
-      <div className="kv three">
-        <span className="k">Site power now</span><span className="v">{fmt(m.values["incomer-1.p_kw"])}<span className="u">kW</span></span><span className="src">recorded</span>
-        <span className="k">Energy</span><span className="v">{fmt(e.kwh)}<span className="u">kWh</span></span><span className="src">recorded</span>
-        <span className="k">Apparent energy (the billing basis, per kVAh)</span><span className="v">{fmt(e.kvah)}<span className="u">kVAh</span></span><span className="src">recorded</span>
-        <span className="k">Peak 15-min demand</span><span className="v">{fmt(e.peak)}<span className="u">kVA</span></span><span className="src">recorded</span>
-        <span className="k">Power factor now</span><span className="v">{fmt(m.values["incomer-1.pf"], "x.pf")}</span><span className="src">recorded</span>
-        <span className="k">Cost and carbon</span><span className="v">set by the ledger</span><span className="src">illustrative</span>
+      <div className="lede">{e.hours.toFixed(1)} h held. <a className="cmd" href="/energy">Energy and maintenance</a></div>
+      <div className="kv">
+        <span className="k">Site power</span><span className="v">{fmt(m.values["incomer-1.p_kw"])}<span className="u">kW</span></span>
+        <span className="k">Energy</span><span className="v">{fmt(e.kwh)}<span className="u">kWh</span></span>
+        <span className="k">Billed</span><span className="v">{fmt(e.kvah)}<span className="u">kVAh</span></span>
+        <span className="k">Peak 15 min</span><span className="v">{fmt(e.peak)}<span className="u">kVA</span></span>
+        <span className="k">PF</span><span className="v">{fmt(m.values["incomer-1.pf"], "x.pf")}</span>
       </div>
-      <div className="sub">Load by station, energy in this window</div>
+      <div className="sub">By station</div>
       <table className="t"><thead><tr><th>Station</th><th className="r">kWh</th><th className="r">Share</th></tr></thead>
         <tbody>{e.st.map(([s, x]) => <tr key={s}><td>{s}{x < 0 ? " (returns power)" : ""}</td><td className="r">{fmt(x)}</td><td className="r">{e.kwh ? `${fmt(100 * x / e.kwh)} %` : "—"}</td></tr>)}
-          <tr><td className="wrap">Not allocated (incomer minus stations: building, losses, utilities)</td><td className="r">{fmt(e.unalloc)}</td><td className="r">{e.kwh ? `${fmt(100 * e.unalloc / e.kwh)} %` : "—"}</td></tr></tbody></table>
-      <div className="lede" style={{ marginTop: 12 }}>The tariff of this site is per kVAh with a demand charge on the higher of the recorded demand and 75 % of the contract demand (JSERC FY 2026-27). The licensee depends on the site address: an open question (ideas.md 21.6).</div>
+          <tr><td className="wrap" title="incomer minus stations: building, losses, utilities">Not allocated</td><td className="r">{fmt(e.unalloc)}</td><td className="r">{e.kwh ? `${fmt(100 * e.unalloc / e.kwh)} %` : "—"}</td></tr></tbody></table>
     </div>
   );
 }
@@ -602,7 +701,7 @@ function Legend() {
       <div className="sub">The verdict</div>
       <p>Strength is the weight of the evidence, not a probability.</p>
       <div className="sub">Keys</div>
-      <p>1 to 6 open a drawer. Esc closes the floor view, then the drawer, then the selection.</p>
+      <p>1 to 6 open a drawer. Esc closes the floor view, then the drawer, then the selection. / goes to a machine. O shows the next overlay, L the next lens. F shows the root cause on the floor, I inspects it, N inspects the newest other open incident, A acknowledges the first alarm. R turns the camera slowly around the plant. T switches the theme. M opens the plant map, E energy and maintenance. ] and [ ring the next and the previous window.</p>
     </div>
   );
 }
@@ -611,7 +710,7 @@ function Settings({ ui, setUi, mock, setMock, server, live }) {
   return (
     <div className="set">
       {live
-        ? <p>The verdict comes from the engine (live/engine_service.py): the newest open incident with a named root. The engine does not know the faults; the plant service keeps them for the operator.</p>
+        ? <p>The verdict comes from the engine (live/engine_service.py): of the open incidents with a named root, the first one that has a machine in alarm now (else the newest). With no answer from the engine for 10 s, an engine error, a warm-up, or machines in alarm before a root is named, the verdict says so and never shows the plant as normal. The engine does not know the faults; the plant service keeps them for the operator.</p>
         : server
         ? <p>Mock verdict {server.mock ? "on" : "off"}: an air header loss at compressor-1, 60 min into each {Math.round((server.t1 - server.t0) / 3600)} h loop of the recording, back after 60 min. The replay server sets it (VISR_MOCK).</p>
         : <label className="check"><input type="checkbox" checked={mock} onChange={(e) => setMock(e.target.checked)} />Mock verdict: an air header loss at compressor-1 from 08:00, back at 09:00</label>}

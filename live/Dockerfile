@@ -1,11 +1,13 @@
-# The live plant service and the live engine service, one image for both (live/README.md, step 4).
-# LIVE=1 deploy/console-preview.sh builds it on forge as visr-overhaul/live:<tag> and runs it twice on
-# the preview network:
+# The live plant service, the live engine service and the live energy ledger, one image for all three
+# (live/README.md, step 4; energy/README.md). LIVE=1 deploy/console-preview.sh builds it on forge as
+# visr-overhaul/live:<tag> and runs it three times on the preview network:
 #   visr-live-plant    python -m live.plant_service --floor --host 0.0.0.0 ...
 #   visr-live-engine   python -m live.engine_service --pack /campaign/live-pack.pkl ...
-# Build from the repository root (live/Dockerfile.dockerignore keeps the context to the code):
+#   visr-live-energy   python -m energy.service --plant http://visr-live-plant:9110 --baseline ...
+# Build from the repository root (the root .dockerignore keeps the context to the code):
 #   docker build -f live/Dockerfile -t visr-overhaul/live:<tag> .
-# The image holds the code of live/, eval/, plant/model, plant/floor and twin/ and no data: the
+# The image holds the code of live/, eval/, plant/model, plant/floor, twin/ and energy/ (with the ledger's
+# tariff, carbon and maintenance files of energy/data/, which are code-side tables) and no plant data: the
 # weather file (data/weather/, gitignored) and the campaign folder of the pack come in as read-only
 # mounts. It never takes an skn/* name or the tag v0.1 (the proof-of-concept stack on forge).
 #
@@ -29,12 +31,14 @@ WORKDIR /srv/visr
 COPY live/*.py live/
 COPY eval/*.py eval/
 COPY twin/*.py twin/
+COPY energy/*.py energy/
+COPY energy/data/ energy/data/
 COPY plant/model/ plant/model/
 COPY plant/floor/ plant/floor/
 RUN python -m compileall -q live eval twin plant
 
 USER visr
-EXPOSE 9110 9111
+EXPOSE 9110 9111 9112
 # GET /healthz of the service in the container: 9110, the plant (the engine container sets 9111)
 ENV VISR_HEALTH_PORT=9110
 HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=3 CMD ["python", "-c", \

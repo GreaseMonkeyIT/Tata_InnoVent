@@ -61,6 +61,13 @@ def test_scada_port_reads_the_image_and_writes_only_mw(modbus_rig):
     rt.cycle()
     assert rt.denied_writes >= before + 2
     assert rt.image.qw[0] == 60
+    # audit PL-3: the system words answer an illegal address and keep the runtime's values
+    before = rt.denied_writes
+    assert scada.write_register(1024 + 2, 0, slave=1).isError()                 # %MW2 state word
+    assert scada.write_registers(1024 + 4, [9, 9], slave=1).isError()           # %MW4..5 spans one
+    rt.cycle()
+    assert rt.image.mw[2] == 1 and rt.denied_writes >= before + 2
+    assert not scada.write_register(1024 + 5, 3, slave=1).isError()             # %MW5 is writable
 
 
 def _connect_s7(port):
@@ -96,6 +103,12 @@ def test_s7_db1_layout_and_mw_write():
         client.db_write(1, 272 + 2 * 10, bytearray(struct.pack(">h", 42)))   # %MW10
         rt.cycle()
         assert rt.image.qw[0] == 42
+        # audit PL-3: a write of STOP (0) to %MW2 is refused and reads back as RUN at once
+        before = rt.denied_writes
+        client.db_write(1, 272 + 4, bytearray(struct.pack(">h", 0)))
+        assert struct.unpack(">h", bytes(client.db_read(1, 272 + 4, 2)))[0] == 1
+        rt.cycle()
+        assert rt.image.mw[2] == 1 and rt.denied_writes == before + 1
         client.disconnect()
     finally:
         srv.stop()

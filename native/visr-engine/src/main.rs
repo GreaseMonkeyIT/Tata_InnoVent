@@ -95,7 +95,14 @@ fn main() -> ExitCode {
                 println!("visr-engine [--settings FILE] check\n  settings: VISR_SETTINGS, VISR_PACK, VISR_STATE_DIR, VISR_ISA (auto|base|avx2)");
                 return ExitCode::SUCCESS;
             }
-            "--settings" => settings = it.next().map(PathBuf::from),
+            "--settings" => match it.next() {
+                // audit NT-1: a missing file name is an error, not a silent fall back to the environment
+                Some(f) if !f.starts_with('-') => settings = Some(PathBuf::from(f)),
+                _ => {
+                    log("error", "--settings needs a file name");
+                    return ExitCode::from(2);
+                }
+            },
             c if cmd.is_none() => cmd = Some(c.to_string()),
             o => {
                 log("error", &format!("unknown argument {o}"));

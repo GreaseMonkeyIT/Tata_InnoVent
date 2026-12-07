@@ -55,8 +55,19 @@ Live mode (2026-10-22, `live/README.md`): when `/api/live/plant/clock` answers, 
 the live plant instead of a recording. It loads the floor recording of the plant service
 (`GET /floor`, the same form as `replay.json`), appends the new part every second
 (`Replay.append`), and shows the plant time of the newest sample. The verdict comes from the engine
-service (`/api/live/engine/state`, every 2 s): the newest open incident with a named root
-(`liveVerdict` in `app/ui/data/model.js`), and the incidents go into the event log. The display
+service (`/api/live/engine/state`, every 2 s; `liveVerdict` in `app/ui/data/model.js`). The verdict shows
+every open incident with a named root (audit C-1, 2026-12-06): the primary one leads (the first one with
+a machine in alarm now, else the newest), and the others follow newest first, each with its root, path
+and first action. Every root is an alarm item, and the camera follows the newest incident. With no
+answer for 10 s (`STALE_S`), an engine error, a warm-up, or a lag over 60 s (`BEHIND_S`), the
+verdict says "no verdict" and does not show the plant as normal. Machines in alarm before a root is
+named are alarm items at once. With no new plant rows for 15 s (`PLANT_STALE_S`) the verdict says "no
+new plant data" and the status line says so. The console keeps the last 6 h of plant time
+(`Replay.trim`, `LIVE_KEEP_S`), so its event log shows that window. When the plant service starts a
+new run (another seed, or its time goes back) or its rows do not continue, the console starts a new
+session by itself after 3 s; it does not need a reload. `node --test dashboard/tests/verdict.test.mjs
+dashboard/tests/replay-trim.test.mjs` checks the verdict states and the trim.
+The incidents go into the event log. The display
 bands come from the first 2 h of rows (the lead of the run). There is no mock verdict, no pause and
 no speed choice. The dev server proxies `/api/live/plant` and `/api/live/engine` to the plant and
 engine services on the laptop (`next.config.mjs`, `VISR_PLANT`, `VISR_ENGINE`); the preview's nginx
@@ -124,16 +135,110 @@ or namespace of the main stack.
 
 `LIVE=1 bash ~/VISR_Overhaul/deploy/console-preview.sh` runs the same preview on the live plant. The
 plant service (`--floor`) and the engine service (the newest `eval/results/*/live-pack.pkl`, or
-`VISR_PACK`) run on forge itself from `~/visr-venv`, in the screen sessions `visr-live-plant` and
-`visr-live-engine` (logs `/var/tmp/visr-live-*.log`). They listen on the docker0 address
-(172.17.0.1) only. The replay exporter serves the live plant to Grafana (`VISR_LIVE`). `VISR_SEED`
+`VISR_PACK`) run as the containers `visr-live-plant` and `visr-live-engine` on the preview network
+(image `visr-overhaul/live:<tag>`, `live/Dockerfile`). Their ports are published on forge's
+127.0.0.1 only (9110 and 9111). `LIVE=1 LIVE_VENV=1` runs them instead from `~/visr-venv`, in the
+screen sessions of the same names (logs `/var/tmp/visr-live-*.log`), on the docker0 address
+(172.17.0.1). The replay exporter serves the live plant to Grafana (`VISR_LIVE`). `VISR_SEED`
 (default 60000, a validation day), `VISR_SPEED` (default 1) and `VISR_FAULTS` (for example
 `"F6:0.5:900"`, seconds after the warm-up) set the run. The plant warms up first (9 h of plant time
-at full speed, a few minutes on forge). A fault during the run comes from a shell on forge:
+at full speed, a few minutes on forge). A fault during the run comes from a shell on forge (in the
+venv mode, use 172.17.0.1 instead of 127.0.0.1). The console's origin does not serve the fault log
+(audit CO-7, CO-10):
 
 ```bash
-curl -X POST http://172.17.0.1:9110/fault -H "Content-Type: application/json" -d '{"fid": "F6", "severity": 0.5}'
+curl -X POST http://127.0.0.1:9110/fault -H "Content-Type: application/json" -d '{"fid": "F6", "severity": 0.5}'
 ```
+
+## Two-screen prototype (2026-12-05, updated 2026-12-06)
+
+The UI study of 2026-12-05 (private, version 2) sets two screens, one browser tab on each. A third page
+holds the energy ledger and the owner's view.
+
+| Route | Screen | What |
+|---|---|---|
+| `/map` | 1, in front | The plant map: a fixed overview with the verdict, the alarms, the functional map, the plant-wide values, the next 60 min (the demand block, the tariff band, the waste now, maintenance) and four fixed Grafana trends. Each stop shows its value as a shape: the normal band, the alarm limits, the present value and an arrow to the value in 5 min at the present rate. |
+| `/workspace` | 2, beside it | The console of `/` (the 3D floor, the windows and the drawers), linked to the map. The lenses Energy, Cost and Maintenance put a ledger value over each machine. |
+| `/energy` | either | Energy and maintenance in three views: "Today" (today so far, the plan against the baseline, the loads against their models, the maintenance schedule, the machines, the plan, the months, the bill and carbon, four Grafana panels), "Flows" (where the electricity goes, with and without the plan) and "Comparisons" (this month and this year against earlier periods, Grafana panels 9 to 15). |
+
+The routes have no trailing slash. The static export writes `map.html`, `workspace.html` and
+`energy.html`, and the preview's nginx serves `/<route>` from `<route>.html`.
+
+`app/map/MapApp.jsx` draws the map, `app/map/layouts.js` holds the two layouts, and `app/ui/sync.js` links
+the tabs (a BroadcastChannel). A click on a stop selects the machine on both screens and opens it in the
+workspace. An acknowledgment on either screen acknowledges on both. "Open the workspace" opens the second tab,
+on the other screen where the browser has the Window Management API.
+
+The map page is a grid that fills the window. Only the map drawing scales: its 1440 x 620 design box fits its
+cell, so each station keeps its place. The windows keep the console's text sizes. Below 1100 px of width or
+600 px of height the page stacks in one column and scrolls.
+
+URL parameters of `/map`: `proto=1` (show the layout and shape choices of the prototype), `layout=m1|m2` (lines or areas), `shape=s1|s2` (track or bullet),
+`theme=light|dark`, `sel=<station>`, `src=replay` (the recording with the mock incident, also on `/` and
+`/workspace`), `t=<seconds after the recording start>`, `speed=<n>`. On `/workspace`,
+`overlay=energy|cost|maint` opens a lens. On every page, `demo=1` turns on demo mode (below).
+
+### Keyboard control (2026-12-06)
+
+Every command that a demo needs has a key, so a script can run the pages (`video/README.md` has the
+recorder and the key table). `app/ui/keys.js` holds the rules: a key clicks the first visible control with
+its `data-key` attribute, so a key press runs the same code as a mouse click. `]` and `[` ring the next and
+the previous window (`data-spot`). `/` opens "Go to a machine" (`app/ui/GoTo.jsx`) on the map and in the
+workspace. Keys never act while the operator types in a field. Demo mode (`demo=1`) rings the control that a
+key clicks, keeps links in the same tab (one recorded tab), and hides the prototype choices of the map.
+
+### Energy and maintenance (`/energy`)
+
+`app/energy/EnergyApp.jsx` reads `GET /api/live/energy/today` every 10 s and `GET /api/live/energy/owner`
+every 30 s (energy/README.md). It needs the live plant: the recording has no ledger. The windows:
+
+| Window | What it shows |
+|---|---|
+| Today | import kWh, billed kVAh, maximum demand against the contract, power factor, load factor, the bill so far, the average and the marginal rate, carbon by scope, the waste now, the energy per unit of each line |
+| Against the baseline | the effect of the whole plan on the projected year: electricity per unit, emissions per unit (scope 1 + 2), grid import and the bill, in percent. The page computes these from `owner.plan` and `owner.year`: efficiency measures are the steps with a kWh saving, except solar. They are upper bounds, as the plan's savings are. |
+| Loads against their baselines | each load's kWh, the expected kWh, x normal, z, the model (accepted or refused) and the waste in Rs per hour |
+| Maintenance schedule | each part by due date, with health, cost, downtime and the evidence on hover |
+| Machines | condition and reason, health, operating cost per hour and per cycle, the idle share of the energy |
+| Plan: repairs and upgrades | capex, saving a year, CO2, payback, break even and NPV of each measure, ranked by payback |
+| Months | metered and projected months: MWh, bill, maximum kVA, scope 1 and 2, the year, the GHG Protocol CSV |
+| Bill and carbon | the bill terms of today pro rata and the carbon by scope |
+| Grafana | import, bill, waste and carbon (dashboard "VISR energy", panels 1, 2, 3 and 8) |
+
+Minimal text (operator, 2026-12-06): the windows carry no explanatory notes, because the operator and
+the owner learn the terms in their training. Visual cues replace the text: an arrow gives the direction
+against the model (green better, red worse; on a machine in alarm or watch, the condition colour), a bar
+gives a share (part health, contract demand, idle energy), a dimmed row is projected or has no accepted
+model, a bold month is metered, "≤" marks an upper-bound saving, the plan's row order is its payback rank,
+and a negative NPV is red. The details (z, the evidence, the sources, the assumed prices, the tariff
+order) stay in the hover titles.
+
+The view "Flows" (`app/energy/Flows.jsx`, data from `flowsOf` in `app/energy/compare.js`) is a flow
+diagram of the period held (or today): the grid import and the engine-test dyno's feed-back feed the site
+network, the network feeds the groups of loads of `energy/report.py` and the losses, and each group its five
+largest loads. Key U shows the bands in rupees (the ledger's cost shares), key P applies the plan: each
+measure's yearly saving cuts its load by the same share of the load's yearly energy, solar takes part of the
+grid import, and the cut goes to "saved by the plan" (upper bounds). The bands move between the states with
+CSS transitions. It is a diagram of one period, like the plant map; the graphs of the page stay Grafana.
+
+The view "Comparisons" holds Grafana panels 9 to 15 of "VISR energy" and a table of the same numbers. Both
+come from `comparisons` in `app/energy/compare.js`: this month at the present rate (the hours held scaled
+to the month's operating hours), the same month of the baseline year, last month and the average month;
+the baseline year, this year's forecast and this year with the plan. A month that the ledger has not held is
+the baseline's projection, and the labels say so. The preview's replay exporter imports the same module
+and serves the numbers as `visr_energy_cmp_*` and `visr_energy_month_mwh`
+(deploy/preview/replay-exporter.mjs).
+
+To run it on the laptop with the live plant and Grafana of the forge preview:
+
+```bash
+cd dashboard
+VISR_PREVIEW=http://100.93.123.48:3121 npx next dev -p 3000
+```
+
+`VISR_PREVIEW` makes the dev server take `/api/live/*` and `/grafana/*` from the preview's nginx. Without
+it, the dev server proxies the plant and the engine on the laptop as before. Headless Edge sometimes draws
+the Grafana frames blank, so check the trends in a real browser. A slow Tailscale link makes the 3 MB floor
+recording take a long time through the dev server: check `tailscale status` first.
 
 ## Floor prototype (LOG-119)
 
@@ -161,14 +266,16 @@ npm run build    # writes the static export to out/
 
 ## Build and deploy (box)
 
-Create the `visr-auth` and `visr-tls` Secrets before the first deploy. The readiness probe fails
-closed without them. `PIVOT_SETUP.md` step 5.0 has the commands.
+This console does not deploy to the box yet. The box's console is the main stack's
+(`skn/dashboard:v0.1`, built from the main folder). In this tree `make push` refuses the name `skn`
+and the tag `v0.1`, and the deploy scripts refuse to run (`.visr-overhaul`, audit DP-1): a push from
+here would replace the main stack's console with this one, which cannot show the plant from its
+production image (audit CO-6). On forge, look at this console with `deploy/console-preview.sh`
+(its own image names, port 3121 on the Tailscale address).
 
-```bash
-make push ONLY="dashboard"          # build and push to the box registry (PIVOT_SETUP.md step 4)
-kubectl apply -f deploy/dashboard.yaml
-kubectl -n aiops rollout restart deploy/dashboard
-```
+The text below describes the main stack's console as the box runs it. Create the `visr-auth` and
+`visr-tls` Secrets before the first deploy; the readiness probe fails closed without them
+(`PIVOT_SETUP.md` step 5.0, run from the main folder).
 
 Open `https://<node-ip>:30443`. Port 30080 only redirects to HTTPS. Log in as `viewer` to look, or
 as `operator` to execute and restore actions and to add, load, run, stop, or remove PLCs. Faults

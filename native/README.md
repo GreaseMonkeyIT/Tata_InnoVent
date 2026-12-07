@@ -87,6 +87,8 @@ isa = "auto"              # auto | base | avx2
 visr-engine --settings engine.toml check
 ```
 
+`--settings` with no file name after it stops the program with exit code 2.
+
 In step N1 the program reads its settings, selects its instruction set, loads the pack and checks
 every hash and shape, and takes over the node states under `state_dir/nodes/<node>/`. A state of
 another node or another pack is refused. The source, the HTTP service with `/healthz` and the
@@ -101,7 +103,9 @@ forces the base path, and `isa = "avx2"` fails on a processor without AVX2 or FM
 differently, because FMA rounds a product and a sum once, so the test checks both against Python.
 
 In N1 the only such kernel is the dense layer of the network (`out = x W`). The base path multiplies
-and adds, rounding each. The AVX2 path does four outputs at a time with FMA.
+and adds, rounding each. The AVX2 path is the same scalar loop with `mul_add`, compiled for AVX2 and
+FMA: one rounding per product and sum. Any four-wide form comes from the compiler's
+auto-vectorization, not from the code (audit NT-1).
 
 `isa-scan` disassembles a build with objdump and fails it when:
 

@@ -200,6 +200,8 @@ table.t tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--select); }
 .hud { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }
 .hud text { font: 600 var(--fs-label) var(--font); fill: var(--ink-strong); paint-order: stroke; stroke: var(--halo); stroke-width: 4px; stroke-linejoin: round; }
 .hud text.n, .hud tspan.n { font-weight: 400; fill: var(--ink); }
+.hud tspan.n.warn { font-weight: 700; fill: var(--warn-text); }   /* a lens value outside its limit (networks.js, buildLens) */
+.hud tspan.n.alarm { font-weight: 700; fill: var(--alarm-text); }
 .hud .stalk { stroke: var(--ink-strong); stroke-width: 1; }
 .hud .f-alarm { fill: var(--alarm); stroke: var(--glyph-outline); stroke-width: 1.5; }
 .hud .f-warn { fill: var(--warn); stroke: var(--glyph-outline); stroke-width: 1.5; stroke-linejoin: round; }
@@ -230,3 +232,34 @@ table.t tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--select); }
   .drawer { width: 400px; }
   .dock { grid-template-columns: repeat(2, auto); }
 }
+
+/* the industrial theme (2026-12-05, tokens.css): the top bar is steel chrome with the teal brand rule,
+   window titles sit on a steel band in the DIN-style face. Readability stays: the same sizes, the same ink
+   on the window fill, the same status colors. */
+.win > .wh { background: var(--head); color: var(--head-ink); font-family: var(--font-head); font-weight: 600; letter-spacing: 0.01em; }
+.win.top, .top.win { background: var(--chrome); color: var(--chrome-ink); border-color: var(--brand); border-width: 0 0 2px 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.win.top .muted, .top .status, .top .muted { color: var(--chrome-muted); }
+.win.top .cmd, .win.top .choice button.on, .top .icon:hover, .top .icon.on { color: var(--chrome-select); }
+.win.top .choice button.on { border-bottom-color: var(--chrome-select); }
+.win.top .choice button, .top .icon { color: var(--chrome-ink); }
+.win.top .brand, .top .brand { color: var(--brand); font-family: var(--font-head); letter-spacing: 0.06em; }
+.win.top .clock, .top .clock { color: var(--chrome-ink); }
+.win.top .check { color: var(--chrome-ink); }
+
+/* keyboard control (ui/keys.js, 2026-12-06): the ring of the control that a key clicked in demo mode,
+   and of the window that the spotlight shows */
+.kring { outline: 3px solid var(--select) !important; outline-offset: 2px; animation: kring 1.4s ease-out; }
+@keyframes kring { 0% { box-shadow: 0 0 0 0 var(--select-tint); } 25% { box-shadow: 0 0 0 12px var(--select-tint); } 100% { box-shadow: 0 0 0 0 transparent; } }
+/* "Go to a machine" (ui/GoTo.jsx) */
+.win.goto { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); width: 460px; z-index: 80; display: flex; flex-direction: column; }
+.goto .field { margin: 10px 12px 6px; width: calc(100% - 24px); box-sizing: border-box; }
+.goto .hits { display: flex; flex-direction: column; padding: 0 12px 10px; }
+.goto .hits button { text-align: left; background: none; border: 0; padding: 3px 4px; font: inherit; font-size: var(--fs-body); color: var(--ink); cursor: pointer; }
+.goto .hits button.on { color: var(--select); font-weight: 600; }
+/* the other open incidents in the workspace verdict (audit C-1, 2026-12-06) */
+.verdict .v-others { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--win-border); }
+.verdict .v-oh { font-size: var(--fs-label); color: var(--ink-muted); margin-bottom: 6px; }
+.verdict .v-other { margin-bottom: 10px; }
+.verdict .v-who.small { font-size: var(--fs-title); gap: 8px; }
+.verdict .v-who.small .muted { font-size: var(--fs-label); font-weight: 400; }
+.verdict .v-chain.small, .verdict .v-todo.small { font-size: var(--fs-label); margin: 2px 0 4px; padding-top: 0; border-top: 0; }

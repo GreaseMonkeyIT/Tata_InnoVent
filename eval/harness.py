@@ -84,6 +84,9 @@ def report_md(meta, s):
         fmt_rate(c["precision"]), fmt_rate(c["recall"]),
         "%.0f" % c["lead_median_s"] if c["lead_median_s"] is not None else "-",
         "%.0f" % c["eta_mae_s"] if c["eta_mae_s"] is not None else "-")]
+    if meta.get("failed") is not None:          # audit EV-3: the rates count only the trials that finished
+        L_ += ["", "Crashed trials: %d of %d (listed in report.json). The rates above count only the trials that "
+                   "finished." % (len(meta["failed"]), meta.get("planned", 0))]
     L_ += ["", "Scope: the plant families only (rails, cooling loop). PS3, PS4A, PS4B and PS6 run in other "
                "layers on the box and are not in this score."]
     return "\n".join(L_) + "\n"
@@ -111,7 +114,7 @@ def main(argv=None):
     out = os.path.join(a.out, datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + a.split)
     os.makedirs(out, exist_ok=True)
     t0 = time.time()
-    scored = []
+    scored, failed = [], []
     ctx = mp.get_context("spawn")
     with open(os.path.join(out, "runs.jsonl"), "w") as fh, \
             cf.ProcessPoolExecutor(max_workers=a.workers, mp_context=ctx, max_tasks_per_child=1) as ex:
@@ -122,6 +125,7 @@ def main(argv=None):
                 rec = f.result()
             except Exception as e:                                   # a crashed trial is a result too
                 print("trial %s seed %d FAILED: %r" % (p["scenario"], p["seed"], e), flush=True)
+                failed.append({"scenario": p["scenario"], "seed": p["seed"], "error": repr(e)})   # audit EV-3
                 continue
             fh.write(json.dumps(rec) + "\n")
             r = score(rec)
@@ -132,6 +136,7 @@ def main(argv=None):
                 if r["truth"] else "false_alarms=%d" % r["false_alarms"]), flush=True)
     s = summarize(scored)
     meta["wall_s"] = round(time.time() - t0)
+    meta["planned"], meta["failed"] = len(plans), failed
     with open(os.path.join(out, "report.json"), "w") as fh:
         json.dump({"meta": meta, "summary": s, "runs": scored}, fh, indent=1, default=str)
     md = report_md(meta, s)

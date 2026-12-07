@@ -32,3 +32,15 @@ def test_a_loaded_task_dir_wins_over_the_library(tmp_path):
     cfg = config_from_env({"PLC_NAME": "plc-stamping", "TASK_DIR": str(tmp_path), "TASK_NAME": "stamping-line"})
     source, manifest, origin = boot_task(cfg)
     assert manifest["task"] == "custom" and "TASK_DIR" in origin
+
+
+def test_a_name_with_a_trailing_newline_is_refused():
+    # audit PL-1: "$" also matches before a final newline
+    with pytest.raises(ConfigError):
+        config_from_env({"PLC_NAME": "plc-ab\n"})
+
+
+def test_a_task_name_with_a_trailing_newline_is_refused():
+    import tasklib
+    with pytest.raises(tasklib.ManifestError):
+        tasklib.read_library_task("stamping-line\n")       # the name becomes a file path

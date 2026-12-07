@@ -11,10 +11,12 @@ SCADA port (generic-iec):
   coils (FC01)                 0..63     -> %QX        read
   input registers (FC04)       0..63     -> %IW        read
   holding registers (FC03)     0..63     -> %QW        read
-  holding registers (FC03/06/16) 1024..1087 -> %MW0..63 read, write
+  holding registers (FC03)     1024..1087 -> %MW0..63  read
+  holding registers (FC06/16)  1029..1087 -> %MW5..63  write (%MW0..4 are the runtime's system words)
 
 A write outside the writable ranges changes nothing, answers Modbus exception 02 (illegal data
-address), and adds 1 to the runtime's denied_writes counter.
+address), and adds 1 to the runtime's denied_writes counter. A write to the system words is refused
+the same way (audit PL-3, 2026-12-05).
 """
 import asyncio
 import threading
@@ -22,7 +24,7 @@ import threading
 from pymodbus.datastore import ModbusBaseSlaveContext, ModbusServerContext
 from pymodbus.server import ModbusTcpServer
 
-from image import from_u16, to_u16
+from image import SYSTEM_WORDS, from_u16, to_u16
 
 MW_BASE = 1024
 FIELD_OUT_BASE = 100
@@ -91,7 +93,7 @@ class ScadaContext(_ImageContext):
     def validate(self, fc_as_hex, address, count=1):
         kind = self.decode(fc_as_hex)
         if fc_as_hex in WRITE_FCS:
-            if kind == "h" and _within(address, count, MW_BASE):
+            if kind == "h" and _within(address, count, MW_BASE) and address >= MW_BASE + SYSTEM_WORDS:
                 return True
             self.rt.count_denied()
             return False

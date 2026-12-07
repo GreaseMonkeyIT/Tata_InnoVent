@@ -115,6 +115,17 @@ def test_s7_driver_reads_db1(fake_s7):
         drv.close()
 
 
+def test_s7_driver_sets_its_exchange_timeout(fake_s7):
+    # audit PL-7: the library's own timeout is 5 s; the driver uses 2 s, as the Modbus driver
+    drv = S7Driver("127.0.0.1", port=fake_s7.port)
+    try:
+        drv.read_image()
+        conn = drv._client.connection
+        assert conn.timeout == 2.0 and conn.socket.gettimeout() == 2.0
+    finally:
+        drv.close()
+
+
 def test_s7_driver_writes_mw_and_a_scan_keeps_it(fake_s7):
     drv = S7Driver("127.0.0.1", port=fake_s7.port)
     try:

@@ -8,6 +8,14 @@ Operator precedence follows IEC 61131-3 table 55, highest first:
 from .errors import CompileError
 from .lexer import tokenize
 
+# Nesting limits (audit PL-2). The parser, the compiler and the compiled closures all recurse once
+# for each level, so very deep input ends in a Python RecursionError, not a compile error.
+# MAX_NEST limits nested brackets, function arguments, unary operators and statements while the
+# parser reads them. MAX_DEPTH limits the depth of the finished tree, which also counts a long
+# chain of operators such as a + b + c + ... (the parser reads it in a loop, but the tree is deep).
+MAX_NEST = 40
+MAX_DEPTH = 120
+
 
 # ------------------------------------------------------------------------- AST --
 class Node:
@@ -184,6 +192,17 @@ class Parser:
     def __init__(self, src):
         self.toks = tokenize(src)
         self.pos = 0
+        self.nest = 0
+
+    def enter(self):
+        """Count one more nesting level. Raise CompileError above MAX_NEST."""
+        self.nest += 1
+        if self.nest > MAX_NEST:
+            raise self.error(f"the source nests more than {MAX_NEST} levels deep here, "
+                             "split the expression or the statement with a temporary variable")
+
+    def leave(self):
+        self.nest -= 1
 
     # --- token helpers
     @property
@@ -389,6 +408,13 @@ class Parser:
         return body
 
     def parse_statement(self):
+        self.enter()
+        try:
+            return self._parse_statement()
+        finally:
+            self.leave()
+
+    def _parse_statement(self):
         t = self.tok
         self.check_unsupported()
         if t.is_op(";"):
@@ -554,6 +580,13 @@ class Parser:
 
     # --- expressions
     def parse_expr(self):
+        self.enter()
+        try:
+            return self._parse_expr()
+        finally:
+            self.leave()
+
+    def _parse_expr(self):
         left = self.parse_xor()
         while self.tok.is_kw("OR"):
             op = self.advance()
@@ -606,17 +639,25 @@ class Parser:
         t = self.tok
         if t.is_op("-"):
             self.advance()
-            operand = self.parse_unary()
+            operand = self.nested_unary()
             if isinstance(operand, Literal) and operand.type in ("ANYINT", "REAL", "TIME"):
                 return Literal(-operand.value, operand.type, t.line, t.col)
             return Unary("-", operand, t.line, t.col)
         if t.is_op("+"):
             self.advance()
-            return self.parse_unary()
+            return self.nested_unary()
         if t.is_kw("NOT"):
             self.advance()
-            return Unary("NOT", self.parse_unary(), t.line, t.col)
+            return Unary("NOT", self.nested_unary(), t.line, t.col)
         return self.parse_power()
+
+    def nested_unary(self):
+        """Parse the operand of a unary operator. Each operator in a chain is one nesting level."""
+        self.enter()
+        try:
+            return self.parse_unary()
+        finally:
+            self.leave()
 
     def parse_power(self):
         left = self.parse_primary()
@@ -675,6 +716,28 @@ class Parser:
         raise self.error(f"expected an expression but found {self.describe(t)}")
 
 
+def check_depth(root):
+    """Raise CompileError when the tree under root is deeper than MAX_DEPTH. The walk does not recurse."""
+    stack = [(root, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (list, tuple)):
+            stack.extend((x, depth) for x in item)
+            continue
+        if not isinstance(item, Node):
+            continue
+        if depth > MAX_DEPTH:
+            raise CompileError(f"this expression or statement is more than {MAX_DEPTH} levels deep, "
+                               "split it with a temporary variable", item.line, item.col)
+        for cls in type(item).__mro__:
+            for slot in cls.__dict__.get("__slots__", ()):
+                if slot not in ("line", "col"):
+                    stack.append((getattr(item, slot, None), depth + 1))
+
+
 def parse(src):
-    """Parse a whole task source. Return a SourceFile. Raise CompileError on a syntax error."""
-    return Parser(src).parse_file()
+    """Parse a whole task source. Return a SourceFile. Raise CompileError on a syntax error
+    or on a source nested deeper than MAX_NEST or MAX_DEPTH."""
+    sf = Parser(src).parse_file()
+    check_depth(sf)
+    return sf

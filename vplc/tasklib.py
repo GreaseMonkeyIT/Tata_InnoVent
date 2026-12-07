@@ -11,7 +11,7 @@ import re
 import image as image_mod
 
 LIBRARY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tasks")
-TASK_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+TASK_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")    # \Z: no trailing newline (audit PL-1)
 
 
 class ManifestError(ValueError):

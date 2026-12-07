@@ -24,6 +24,8 @@
 # Each fault also writes <id>_timeline.json: one compact row per poll (root, findings, cards, integrity
 # kinds, loop hops, tripped machines). A check that fails saves its last graph as <id>_graph_timeout.json.
 set -uo pipefail
+# audit DP-1: the overhaul tree never acts on the main stack (see ../.visr-overhaul)
+[ -f "$(cd "$(dirname "$0")/.." && pwd)/.visr-overhaul" ] && { echo "$(basename "$0"): refused in the overhaul tree: it would act on the main stack (.visr-overhaul, audit DP-1). Run it from the main folder." >&2; exit 3; }
 export KUBECONFIG="$HOME/.kube/config"
 API=${API:-http://$(kubectl -n aiops get svc api -o jsonpath='{.spec.clusterIP}'):8088}   # LOG-095: the ClusterIP (no NodePort)
 WATCH_LOG=${WATCH_LOG:-/var/tmp/visr-ps0-soak.log}
@@ -123,7 +125,18 @@ def wait_for(pred, timeout, every=2.0):
 
 
 def graph():
-    return call("GET", "/api/graph", auth=False)[1]
+    """The verdict. An answer other than 200, or an engine pass error, is marked "_down": a calm check
+    must not read an engine outage as a calm plant (audit DP-9, as the factory-up watcher does)."""
+    code, g = call("GET", "/api/graph", auth=False)
+    g = g if isinstance(g, dict) else {}
+    if code != 200 or (g.get("meta") or {}).get("status") == "error":
+        g = {**g, "_down": True}
+    return g
+
+
+def is_calm(g):
+    return (not g.get("_down") and not root_of(g) and not (g.get("incipient") or [])
+            and not (g.get("integrity") or []))
 
 
 def root_of(g):
@@ -185,8 +198,7 @@ def behavior(rows, expect=None):
 def wait_calm(label, timeout=480):
     """Wait until the verdict has no root, no forecast card, and no open integrity finding."""
     def calm():
-        g = graph()
-        return not root_of(g) and not (g.get("incipient") or []) and not (g.get("integrity") or [])
+        return is_calm(graph())
     _, s = wait_for(calm, timeout, every=5.0)
     log("%s: calm after %s s" % (label, s))
     return s
@@ -306,7 +318,7 @@ summary["steps"]["execute"] = ex
 
 # ---- 4. reset PS1 and time the clear -------------------------------------------------------------
 code, _ = call("POST", "/api/scenarios/PS1/reset")
-_, clear_s = wait_for(lambda: not root_of(graph()) and True, 420, every=5.0)
+_, clear_s = wait_for(lambda: (lambda g: not g.get("_down") and not root_of(g))(graph()), 420, every=5.0)
 summary["steps"]["ps1_reset"] = {"code": code, "verdict_clear_s": clear_s}
 log("PS1 reset: verdict clear after %s s" % clear_s)
 time.sleep(60)
@@ -362,8 +374,7 @@ summary["steps"]["ps5_reset_code"] = code
 def settle(label, timeout=480):
     """Wait until the verdict has no root, no forecast card, and no open integrity finding."""
     def calm():
-        g = graph()
-        return not root_of(g) and not (g.get("incipient") or []) and not (g.get("integrity") or [])
+        return is_calm(graph())
     _, s = wait_for(calm, timeout, every=5.0)
     log("%s: calm again after %s s" % (label, s))
     return s
@@ -534,9 +545,16 @@ for k in ("ps2", "ps3", "ps4a", "ps4b"):
             k.upper(), b["root_changes"], b["root_hold"], b["cards_on_tripped_polls"],
             ", ".join(b["cards_without_trip"]) or "-", b["narrator_texts"], b["incident_origin"],
             ", ".join(b["incident_drivers"]) or "-"))
+# audit DP-9: the run fails when a step fails, and summary.md names the failed steps
+failed = sorted(k for k, v in s.items() if isinstance(v, dict) and v.get("pass") is False)
+lines += ["", "Failed steps: %s" % (", ".join(failed) if failed else "none")]
+summary["failed_steps"] = failed
+with open(os.path.join(OUT, "summary.json"), "w") as f:
+    json.dump(summary, f, indent=2, sort_keys=True, default=str)
 with open(os.path.join(OUT, "summary.md"), "w") as f:
     f.write("\n".join(lines) + "\n")
 print("\n".join(lines))
+raise SystemExit(2 if failed else 0)
 PY
 rc=$?
 unset VISR_TOKEN

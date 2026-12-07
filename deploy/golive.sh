@@ -6,6 +6,8 @@
 # Deployment onto the registry images, then verify from outside and inside the cluster.
 # It does NOT wipe the engine memory. Do that right before the soak (PIVOT_SETUP.md step 2).
 set -uo pipefail
+# audit DP-1: the overhaul tree never acts on the main stack (see ../.visr-overhaul)
+[ -f "$(cd "$(dirname "$0")/.." && pwd)/.visr-overhaul" ] && { echo "$(basename "$0"): refused in the overhaul tree: it would act on the main stack (.visr-overhaul, audit DP-1). Run it from the main folder." >&2; exit 3; }
 export KUBECONFIG="$HOME/.kube/config"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO" || exit 1

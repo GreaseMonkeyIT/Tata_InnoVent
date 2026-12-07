@@ -155,6 +155,8 @@ def requality(tags: dict[str, dict], now: float, stale_s: float = 10.0,
     for k, rec in tags.items():
         age = now - rec["ts"]
         q = "GOOD" if age <= stale_s else ("STALE" if age <= bad_s else "BAD")
+        if rec.get("clamped"):                  # a clamped value stays BAD at any age (audit PL-10)
+            q = "BAD"
         out[k] = {**rec, "quality": q}
     return out
 

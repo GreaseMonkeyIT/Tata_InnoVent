@@ -18,7 +18,8 @@ import tagserver
 from conftest import free_port
 
 WRITE_TOKEN = "test-write-token"
-SCADA = {"X-Scada-Token": WRITE_TOKEN}
+CHAOS_TOKEN = "test-chaos-token"          # the injector's own token (audit PL-6)
+SCADA = {"X-Chaos-Token": CHAOS_TOKEN}
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -38,6 +39,7 @@ def _call(url, method="GET", body=None, headers=None):
 @pytest.fixture
 def server(monkeypatch):
     monkeypatch.setattr(tagserver, "WRITE_TOKEN", WRITE_TOKEN)
+    monkeypatch.setattr(tagserver, "CHAOS_TOKEN", CHAOS_TOKEN)
     monkeypatch.setattr(tagserver, "_HIST_Q", queue.Queue(maxsize=600))
     port = free_port()
     httpd = ThreadingHTTPServer(("127.0.0.1", port), tagserver.H)
@@ -46,22 +48,27 @@ def server(monkeypatch):
     try:
         yield f"http://127.0.0.1:{port}"
     finally:
-        tagserver.chaos_reset(WRITE_TOKEN)               # stop any leak thread the test started
+        tagserver.chaos_reset(CHAOS_TOKEN)               # stop any leak thread the test started
         httpd.shutdown()
         httpd.server_close()
 
 
 def test_chaos_post_token_gate(server, monkeypatch):
-    # an empty write token disables the endpoints (403), fail closed
-    monkeypatch.setattr(tagserver, "WRITE_TOKEN", "")
+    # an empty chaos token disables the endpoints (403), fail closed
+    monkeypatch.setattr(tagserver, "CHAOS_TOKEN", "")
     for path in ("/chaos/leak", "/chaos/reset"):
         code, out = _call(server + path, "POST", {}, SCADA)
         assert code == 403 and out["active"] is False
-    # a bad token is 401
-    monkeypatch.setattr(tagserver, "WRITE_TOKEN", WRITE_TOKEN)
+    # audit PL-6: a chaos token equal to the setpoint write token is refused too (one token, two jobs)
+    monkeypatch.setattr(tagserver, "CHAOS_TOKEN", WRITE_TOKEN)
+    assert _call(server + "/chaos/leak", "POST", {}, {"X-Chaos-Token": WRITE_TOKEN})[0] == 403
+    # a bad token is 401, and the setpoint write token in either header does not start a leak
+    monkeypatch.setattr(tagserver, "CHAOS_TOKEN", CHAOS_TOKEN)
     for path in ("/chaos/leak", "/chaos/reset"):
-        code, out = _call(server + path, "POST", {}, {"X-Scada-Token": "wrong"})
+        code, out = _call(server + path, "POST", {}, {"X-Chaos-Token": "wrong"})
         assert code == 401
+    assert _call(server + "/chaos/leak", "POST", {}, {"X-Chaos-Token": WRITE_TOKEN})[0] == 401
+    assert _call(server + "/chaos/leak", "POST", {}, {"X-Scada-Token": WRITE_TOKEN})[0] == 401
     # a missing token is 401 too
     code, out = _call(server + "/chaos/leak", "POST", {}, {})
     assert code == 401

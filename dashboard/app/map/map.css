@@ -1,0 +1,123 @@
+/* The plant map (2026-12-05 prototype, responsive 2026-12-06). The page is a grid that fills the window:
+   the verdict, the map, the key and the four trends on the left, the alarms and the next 60 min on the
+   right. Only the map drawing scales (a 1440 x 620 design box, fitted into its cell), so every station
+   keeps its place on the map at any window size (UI study v2, principle "the overview never moves").
+   The windows keep the console's text sizes and reflow. Below 1100 px of width, or 600 px of height,
+   the page stacks and scrolls. It uses the console's tokens and window rules (ui.css): boxed translucent
+   windows, names as plain text, color for the abnormal only, blue for commands and the selection. */
+:root { --map-bg: var(--page); --line-main: #6b737c; --line-util: #a3aab2; --block: rgba(20, 23, 27, 0.22); }
+:root[data-theme="dark"] { --map-bg: var(--page); --line-main: #7d8691; --line-util: #4f5862; --block: rgba(255, 255, 255, 0.18); }
+
+html, body { background: var(--map-bg); }
+.mapapp { position: fixed; inset: 0; display: grid; grid-template-rows: 48px minmax(0, 1fr); background: var(--map-bg); background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 24px 24px; }
+.mapapp .win { position: relative; }
+.wait { padding: 24px; color: var(--ink); }
+
+/* the top bar */
+.mapapp .win.top { height: 48px; display: flex; align-items: center; gap: 18px; padding: 0 20px; border-width: 0 0 2px 0; min-width: 0; white-space: nowrap; }
+.win.top .src { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.win.top .clock { font-size: var(--fs-value); min-width: 84px; text-align: right; }
+
+/* the body grid */
+.mbody { min-height: 0; display: grid; gap: 12px 16px; padding: 12px 16px 16px;
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 22vw, 440px);
+  grid-template-rows: auto minmax(0, 1fr) auto clamp(170px, 24vh, 270px);
+  grid-template-areas: "verdict side" "map side" "key side" "trends side"; }
+.side { grid-area: side; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+
+/* the verdict */
+.mapapp .win.verdict { left: auto; top: auto; width: auto; z-index: auto; }   /* the console's verdict rule (ui.css) places a floating window */
+.win.verdict { grid-area: verdict; min-height: 88px; padding: 10px 16px; display: flex; flex-direction: column; justify-content: center; gap: 4px; min-width: 0; }
+.win.verdict.calm { flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; }
+.verdict .big { font-size: var(--fs-calm); color: var(--ink-strong); }
+.verdict .vr1 { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.verdict .who { font-size: var(--fs-who); line-height: 1; color: var(--ink-strong); white-space: nowrap; }
+.verdict .path { font-size: var(--fs-title); color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verdict .vr2 { font-size: var(--fs-body); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.verdict .vr3 { font-size: var(--fs-body); color: var(--ink-strong); }
+
+/* the map: the cell holds the 1440 x 620 design box, scaled to fit and centered */
+.mapcell { grid-area: map; position: relative; min-height: 0; min-width: 0; overflow: hidden; }
+.mapfit { position: absolute; left: 0; top: 0; width: 1440px; height: 620px; transform-origin: 0 0; }
+.map { position: absolute; left: 0; top: 0; width: 1440px; height: 620px; }
+.map > svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.map .ln { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.map .ln.main { stroke: var(--line-main); stroke-width: 6; }
+.map .ln.util { stroke: var(--line-util); stroke-width: 4; }
+.map .fpath { fill: none; stroke: var(--alarm); stroke-width: 4; stroke-dasharray: 9 6; stroke-linecap: round; }
+.map .lt { font-size: var(--fs-label); fill: var(--ink-muted); font-weight: 600; }
+.map .lt.main { fill: var(--ink); }
+.map .sec { font-size: var(--fs-xs); fill: var(--ink-muted); }
+.map .bt { font-size: var(--fs-label); fill: var(--ink-muted); font-weight: 600; }
+.map .mid { font-size: var(--fs-xs); fill: var(--ink-muted); }
+.map .term { stroke: var(--line-main); stroke-width: 4; }
+.map .endt { font-size: var(--fs-label); fill: var(--ink); }
+.map .stop { cursor: pointer; }
+.map .stop:hover .sn { text-decoration: underline; }
+.map .sn { font-size: var(--fs-label); fill: var(--ink-strong); paint-order: stroke; stroke: var(--map-bg); stroke-width: 3px; }
+.map .sn.ab { font-weight: 700; font-size: var(--fs-body); }
+.map .sv { font-size: var(--fs-xs); fill: var(--ink-muted); paint-order: stroke; stroke: var(--map-bg); stroke-width: 3px; }
+.map .sv.alarm { fill: var(--alarm-text); font-weight: 700; }
+.map .sv.warn { fill: var(--warn-text); font-weight: 700; }
+.map svg .blink { animation: blink 1s steps(1, end) infinite; }
+
+/* the plant-wide values (inside the design box) */
+.pw { position: absolute; border-left: 1px solid var(--hairline); padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+.pwt { font-size: var(--fs-label); font-weight: 600; color: var(--ink-muted); }
+.pwi { display: flex; flex-direction: column; gap: 2px; }
+.pwl { display: flex; align-items: baseline; gap: 8px; color: var(--ink); }
+.pwl b { font-size: var(--fs-value); color: var(--ink-strong); }
+.pwl b.alarm { color: var(--alarm-text); }
+.pwl b.warn { color: var(--warn-text); }
+.pws { overflow: visible; }
+.pwn { font-size: var(--fs-xs); fill: var(--ink-muted); }
+.pwn2 { font-size: var(--fs-xs); color: var(--ink-muted); }
+
+/* the alarms and the next 60 min */
+.win.alarms { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; }
+.win.alarms .wb { flex: 1; min-height: 0; overflow: auto; }
+.al { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--hairline); }
+.al .glyph { margin-top: 3px; }
+.alb { flex: 1; min-width: 0; }
+.alr { color: var(--ink); font-size: var(--fs-label); }
+.win.next { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.win.next .wb { min-height: 0; overflow: auto; }
+.next section { padding: 8px 0 10px; border-bottom: 1px solid var(--hairline); }
+.next section:last-child { border-bottom: 0; }
+.nl { display: flex; justify-content: space-between; gap: 8px; color: var(--ink-strong); margin-bottom: 4px; }
+.small { font-size: var(--fs-label); }
+.kv { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-label); }
+.bul { display: block; overflow: visible; max-width: 100%; }
+
+/* the fixed trends: Grafana panels */
+.trends { grid-area: trends; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.win.trend { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.win.trend .wh .meta { overflow: hidden; text-overflow: ellipsis; }
+.gf { flex: 1; width: 100%; border: 0; display: block; }
+.gf-off { padding: 12px 14px; color: var(--ink-muted); font-size: var(--fs-label); }
+
+/* the key */
+.key { grid-area: key; display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; font-size: var(--fs-label); color: var(--ink); }
+.key > span { display: inline-flex; gap: 6px; align-items: center; }
+
+/* small windows: one column, the page scrolls */
+@media (max-width: 1100px), (max-height: 600px) {
+  .mapapp { overflow: auto; grid-template-rows: 48px auto; }
+  .mbody { grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto clamp(320px, 56vw, 620px) auto auto 260px;
+    grid-template-areas: "verdict" "map" "key" "side" "trends"; }
+  .win.alarms { max-height: 420px; }
+}
+@media (max-width: 760px) {
+  .trends { grid-template-columns: minmax(0, 1fr); grid-auto-rows: 240px; }
+  .mbody { grid-template-rows: auto clamp(220px, 56vw, 620px) auto auto auto; }
+  .win.top .choice, .win.top .proto { display: none; }
+}
+/* "Go to a machine" floats over the page (ui/GoTo.jsx); the rule above would put it into the grid */
+.mapapp .win.goto { position: fixed; }
+/* the other open incidents (audit C-1, 2026-12-06): one line each under the primary incident */
+.verdict .vr4 { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--hairline); font-size: var(--fs-body); }
+.verdict .vr4 .glyph { align-self: center; }
+.verdict .vr4 .who2 { font-size: var(--fs-title); color: var(--ink-strong); white-space: nowrap; }
+.verdict .vr4 .path, .verdict .vr4 .todo { font-size: var(--fs-body); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verdict .vr4 .todo { color: var(--ink-strong); }

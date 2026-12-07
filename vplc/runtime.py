@@ -268,16 +268,23 @@ class Runtime:
             return values
 
     def write_mw(self, start, values):
-        """External %MW writes (SCADA). They apply before the next scan."""
-        with self._io:
-            for k, v in enumerate(values):
-                self._pending_mw[start + k] = wrap16(v)
+        """External %MW writes (SCADA). They apply before the next scan. The system words %MW0..%MW4
+        belong to the runtime (scan time, scan count, state, overruns, task checksum): a write to one
+        of them is dropped and counted in denied_writes (audit PL-3, 2026-12-05). Before, a client could
+        make a faulted PLC read as RUN. Returns the number of words queued."""
+        return self.queue_mw({start + k: v for k, v in enumerate(values)})
 
     def queue_mw(self, words):
-        """Same as write_mw for a dict {index: value}."""
+        """Same as write_mw for a dict {index: value}. Returns the number of words queued."""
         with self._io:
+            n = 0
             for i, v in words.items():
+                if not SYSTEM_WORDS <= i < N_WORDS:
+                    self.denied_writes += 1
+                    continue
                 self._pending_mw[i] = wrap16(v)
+                n += 1
+            return n
 
     def pending_mw(self):
         with self._io:

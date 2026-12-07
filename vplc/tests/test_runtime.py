@@ -93,3 +93,21 @@ def test_state_reports_scan_statistics():
     rt.cycle()
     st = rt.status()
     assert st["task"]["name"] == "counter" and st["scan"]["count"] == 1 and st["scan"]["last_ms"] is not None
+
+
+def test_system_words_refuse_external_writes():
+    """Audit PL-3: %MW0..%MW4 belong to the runtime. A faulted PLC stays FAULT to SCADA after a write
+    of RUN (1) to %MW2, and every refused word counts in denied_writes."""
+    src = program("    out AT %QX0.0 : BOOL;\n    z : INT;\n    b : INT;", "out := TRUE;\nb := 1 / z;")
+    rt = make_runtime(src)
+    rt.run()
+    rt.cycle()
+    assert rt.state == FAULT and rt.read("MW", 2, 1) == [2]
+    before = rt.denied_writes
+    assert rt.write_mw(2, [1]) == 0
+    assert rt.read("MW", 2, 1) == [2]                  # no pending write shows RUN
+    rt.cycle()
+    assert rt.image.mw[2] == 2 and rt.denied_writes == before + 1
+    assert rt.write_mw(3, [0, 0, 7]) == 1               # %MW3, %MW4 refused, %MW5 queued
+    assert rt.denied_writes == before + 3 and rt.read("MW", 5, 1) == [7]
+    assert rt.queue_mw({64: 1, -1: 1}) == 0 and rt.denied_writes == before + 5

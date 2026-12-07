@@ -1,6 +1,7 @@
 // Playback of a plant recording (plant/floor/replay.py) for the floor prototype (2026-10-18).
 // `snapshotAt(t)` gives what the line's control system knows at plant time t: each station's state
-// word (and since when), the measured values of the last sample, and the place of each tracked ID
+// word (and since when), the plant values of the last sample (the true values, not the instrument
+// readings, audit LV-2), and the place of each tracked ID
 // (from the read and transfer events up to t).
 
 const lastLE = (arr, t) => {           // index of the last entry with arr[i][0] <= t, or -1
@@ -50,6 +51,26 @@ export class Replay {
     Object.assign(this.items, seg.items);
     this.t1 = seg.meta.t_end;
     this.version++;
+  }
+
+  // Keep only the last keepS of plant time (the live plant, audit CO-3): the value rows, the tracking
+  // events already applied, the state changes (the last change before the cut stays: it is the state at
+  // the cut), and the history and metadata of IDs that left the line before the cut. vT0 moves with the
+  // dropped rows, so the row of a time stays the same. Use it only when time moves forward (live mode):
+  // an earlier time after a trim cannot be replayed.
+  trim(keepS) {
+    const cut = this.t1 - keepS;
+    const n = Math.min(this.rows.length - 1, Math.floor((cut - this.vT0) / this.vDt));
+    if (n > 0) { this.rows.splice(0, n); this.vT0 += n * this.vDt; this._vi = undefined; }
+    let k = 0;
+    while (k < this.cur && this.events[k][0] < cut) k++;
+    if (k > 0) { this.events.splice(0, k); this.cur -= k; }
+    for (const a of Object.values(this.st)) { const j = lastLE(a, cut); if (j > 0) a.splice(0, j); }
+    for (const [id, h] of this.history) {
+      if (!this.where.has(id) && h.length && h[h.length - 1][0] < cut) {
+        this.history.delete(id); this.flags.delete(id); this.joined.delete(id); delete this.items[id];
+      }
+    }
   }
 
   _reset() {

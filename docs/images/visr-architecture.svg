@@ -18,8 +18,8 @@
 <rect x="0" y="0" width="1800" height="96" rx="0" fill="url(#hdr)" stroke="none" stroke-width="0" opacity="1"/>
 <text x="40" y="46" font-size="34" fill="#FFFFFF" font-weight="bold" text-anchor="start">VISR · whole-system flow</text>
 <text x="40" y="78" font-size="18" fill="#FFFFFF" font-weight="normal" text-anchor="start">Edge causal-AIOps for industrial plants · Team SiliconKnights · Tata InnoVent 2026</text>
-<text x="1760" y="46" font-size="20" fill="#FFFFFF" font-weight="bold" text-anchor="end">One air-gapped edge PC</text>
-<text x="1760" y="76" font-size="16" fill="#FFFFFF" font-weight="normal" text-anchor="end">16 cores · 15 GB RAM · single-node k3s · no internet</text>
+<text x="1760" y="46" font-size="20" fill="#FFFFFF" font-weight="bold" text-anchor="end">One edge PC</text>
+<text x="1760" y="76" font-size="16" fill="#FFFFFF" font-weight="normal" text-anchor="end">16 cores · 15 GB RAM · single-node k3s · runs with no internet</text>
 <rect x="18" y="118" width="1764" height="1330" rx="26" fill="none" stroke="#12C6B3" stroke-width="3" stroke-dasharray="16 8" opacity="1"/>
 <rect x="1470" y="104" width="300" height="30" rx="15" fill="#12C6B3" stroke="none" stroke-width="0" opacity="1"/>
 <text x="1620" y="125" font-size="15" fill="#FFFFFF" font-weight="bold" text-anchor="middle">TRUST BOUNDARY · edge PC</text>
@@ -45,7 +45,7 @@
 <text x="426" y="219" font-size="19" fill="#FFFFFF" font-weight="bold" text-anchor="start">plant-sim</text>
 <text x="816" y="219" font-size="14" fill="#FFFFFF" font-weight="normal" text-anchor="end">ns plant</text>
 <text x="426" y="262" font-size="16.5" fill="#1A1A2E" font-weight="bold" text-anchor="start">8 machines · 4 need cooling</text>
-<text x="426" y="285" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">3 DC rails psu-a · psu-b · psu-c</text>
+<text x="426" y="285" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">3 supply rails psu-a · psu-b · psu-c</text>
 <text x="426" y="308" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">  with source impedance</text>
 <text x="426" y="331" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">1 shared coolant loop cool-1</text>
 <text x="426" y="354" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">faults perturb the physics</text>
@@ -254,8 +254,8 @@
 <rect x="1356" y="1252" width="380" height="14" rx="0" fill="#1E9E4A" stroke="none" stroke-width="0" opacity="1"/>
 <text x="1372" y="1251" font-size="19" fill="#FFFFFF" font-weight="bold" text-anchor="start">Ledger</text>
 <text x="1372" y="1294" font-size="16.5" fill="#1A1A2E" font-weight="bold" text-anchor="start">SHA-256 hash chain</text>
-<text x="1372" y="1317" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">every verdict, action, refusal</text>
-<text x="1372" y="1340" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">edit history → chain breaks</text>
+<text x="1372" y="1317" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">every action, refusal, integrity event</text>
+<text x="1372" y="1340" font-size="16.5" fill="#1A1A2E" font-weight="normal" text-anchor="start">an edit inside the log → chain breaks</text>
 <path d="M1000,1112 L1000,1160 L703,1160 L703,1218" fill="none" stroke="#0000B3" stroke-width="2.6" marker-end="url(#eb)"/>
 <rect x="808.45" y="1144" width="83.10000000000001" height="23" rx="11" fill="#FFFFFF" stroke="#0000B3" stroke-width="1.2" opacity="1"/>
 <text x="850" y="1161" font-size="13.5" fill="#0000B3" font-weight="bold" text-anchor="middle">HTTPS API</text>
@@ -296,8 +296,8 @@
 <circle cx="291" cy="1546" r="15" fill="#FF9C00"/>
 <text x="291" y="1552" font-size="16" fill="#FFFFFF" font-weight="bold" text-anchor="middle">2</text>
 <text x="316" y="1552" font-size="17" fill="#1A1A2E" font-weight="bold" text-anchor="start">Sense</text>
-<text x="276" y="1578" font-size="14.5" fill="#5A5F73" font-weight="normal" text-anchor="start">rail psu-a sags 360 →</text>
-<text x="276" y="1597" font-size="14.5" fill="#5A5F73" font-weight="normal" text-anchor="start">344 V</text>
+<text x="276" y="1578" font-size="14.5" fill="#5A5F73" font-weight="normal" text-anchor="start">rail psu-a sags 387 →</text>
+<text x="276" y="1597" font-size="14.5" fill="#5A5F73" font-weight="normal" text-anchor="start">382 V</text>
 <path d="M466,1546 L482,1546" fill="none" stroke="#FF9C00" stroke-width="2" marker-end="url(#ea)"/>
 <circle cx="503" cy="1546" r="15" fill="#FF9C00"/>
 <text x="503" y="1552" font-size="16" fill="#FFFFFF" font-weight="bold" text-anchor="middle">3</text>

@@ -46,8 +46,9 @@ SPEC = {
              "note": "Current report contradicts the feeder: expect a current_balance finding on rail psu-a "
                      "that names press-1 AMPS."},
     "PS5": {"kind": "forecast", "expect": "trip",
-            "note": "Coolant pump degradation: success = the trip forecast card fires before the machine's "
-                    "own trip (80 °C press and cnc, 55 °C furnace coil water)."},
+            "note": "Coolant pump degradation: success = a trip forecast card fires in the observe window "
+                    "(on any machine; is_hit does not check the order against the machine's own trip at "
+                    "80 °C press and cnc, 55 °C furnace coil water; audit DP-13)."},
     "PS6": {"kind": "blind", "expect": "leak", "pod": "tag-server",
             "note": "The monitor runs out of memory: expect a leak card on tag-server, then the SCADA view "
                     "blind after the kill."},

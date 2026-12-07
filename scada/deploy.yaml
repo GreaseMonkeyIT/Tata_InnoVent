@@ -1,9 +1,9 @@
 # 2F.2 SCADA tag server — ns plant, beside the sim/PLC/historian it joins.
-# NOTE: NO ServiceMonitor here on purpose. Scraping both the sim and the tag server would
-# double every plant_* series (same namespace/pod labels, two jobs) and corrupt the engine's
-# vectors. The cutover — apply scada/cutover-servicemonitor.yaml, delete the plant-sim
-# ServiceMonitor — happens on the box AFTER the tag server proves stable (LOG-033 decision:
-# single-path telemetry; the sim's /metrics stays as an unscraped debug tap).
+# NOTE: no ServiceMonitor in this file. Scraping both the sim and the tag server would double
+# every plant_* series (same namespace/pod labels, two jobs) and corrupt the engine's vectors.
+# The cutover (LOG-033 decision, done in LOG-100): scada/cutover-servicemonitor.yaml scrapes the
+# tag server, and deploy/golive.sh applies it at every go-live. The plant-sim ServiceMonitor
+# (plant/deploy.yaml) keeps only the instrument feeds that no PLC carries (audit PL-11).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -47,6 +47,7 @@ spec:
           # is missing, the variable stays empty and that path fails closed (no enrollment, no writes).
           - { name: FLEET_ENROLL_KEY_FILE,  value: "/run/secrets/visr-fleet/enroll-key" }
           - { name: SCADA_WRITE_TOKEN_FILE, value: "/run/secrets/visr-fleet/scada-write-token" }
+          - { name: CHAOS_TOKEN_FILE,       value: "/run/secrets/visr-fleet/chaos-token" }   # audit PL-6
         ports: [{ containerPort: 9300, name: metrics }]
         volumeMounts:
           - { name: tmp, mountPath: /tmp }

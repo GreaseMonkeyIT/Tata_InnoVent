@@ -110,6 +110,13 @@ with the site weather and the material flow, on separate days of the year per sp
 | validation | from 60,000 | a change stays only if it holds here too |
 | test | from 940,000 | only at the freeze (`--freeze`) |
 
+Inside a split, the normal runs take the seeds from +0, fault j of the list from +1000 (j + 1), the
+pairs from +17,000 + 100 j, and the blind trials from +20,000. `eval/nodes.py` refuses a count past
+its block (more than 1,000 normal runs, 16 faults of 1,000 runs, or 30 pairs of 100 runs), because the
+runs would reuse the seeds of the next block (audit EV-1). The tuning split has no room for blind
+trials: 40,000 + 20,000 is the first validation seed, so `eval/blind.py --split tuning` stops (audit
+EV-2).
+
 Days of the year (`day_of_year`, since LOG-114): the year is cut into blocks of 7 days, and the
 blocks go to train, tuning, validation and test in turn. No run starts on the last day of a block,
 so a run that crosses midnight stays in its own block. Each split has 78 days, with 6 to 9 days in
@@ -352,7 +359,11 @@ These changes make an engine iteration faster. They do not change the method.
   The documents (`wiring.py`) and the instruments are applied at load time, in the same order as
   before, so their noise is the same. A 2.7 h day takes about 2.7 MB. `VISR_CACHE=0` turns the
   cache off and `VISR_CACHE_DIR` moves it. The folder is in `.gitignore` and in `.stignore`, so
-  each machine keeps its own cache.
+  each machine keeps its own cache. A plant change makes new keys, and nothing reads the old files
+  again: `python -m eval.prune_cache` lists the files of old plant and view versions, and
+  `--delete` deletes them. It keeps the current versions and any file whose key it cannot read, and
+  it stops when a folder has no file of the current versions (audit OP-1, 2026-12-05). On forge the
+  cache is on the slow disk (`eval/cache` is a link to `/mnt/slowdisk/visr-cache`).
 - **Nodes in parallel.** Each node trains and then scores every run in its own process, with its
   own tags only. The nodes are independent, so the report is the same as in one process.
 - **Memory.** A run's columns are numpy arrays, 8 bytes per value. As lists of Python floats they

@@ -1,9 +1,17 @@
 # PIVOT_SETUP: ground-up bring-up of the Tata InnoVent (plant-physics) build
 
+> **This copy is in the overhaul tree.** It describes the main stack (the proof of concept on the box:
+> `localhost:5000/skn/*:v0.1`, the namespaces aiops, plant and fleet). Run its steps only from the main
+> folder (`~/Tata_InnoVent`). In this tree (`.visr-overhaul`) `make push` refuses the image name `skn`
+> and the tag `v0.1`, and the scripts of `deploy/` that change the cluster refuse to run (audit DP-1,
+> 2026-12-05). Do not `kubectl apply` a manifest of this tree to the box: it would change the main
+> stack. The overhaul gets its own images, namespaces and steps when the operator decides.
+
 **What this is.** The copy-pasteable runbook to (1) prepare the 64Gi/5Gi slowdisk volumes with
 **claimRef pinning** (cross-bind-proof) and (2) bring up the VISR stack from this repo: engine
 layers, the physics-simulated plant, the OpenPLC trip interlock, and the SCADA tag server.
-Companion docs: `INNOVENT_MASTER_PLAN.md` (phases 2B′/2C′/2F) and `plant/sim/main.py` (the emulator).
+Companion docs: `INNOVENT_MASTER_PLAN.md` (phases 2B′/2C′/2F, in the main folder, not published in
+this tree) and `plant/sim/main.py` (the emulator).
 
 **Re-runs are safe.** `skctl up` and `kubectl apply` are idempotent over an existing install.
 
@@ -206,15 +214,17 @@ rm -rf "$D"
 
 # 5.0b the 2H fleet Secrets (FLEET.md section 12). Random keys, no human passwords.
 #      enroll-key signs every PLC token. scada-write-token lets only the api write setpoints.
+#      chaos-token is the fault injectors' own token (PS4A rogue-ews, PS6 tag-server leak; audit PL-6).
 #      Namespace fleet comes from deploy/fleet.yaml, so create it first if it is missing.
 kubectl get ns plant >/dev/null 2>&1 || kubectl create ns plant
 kubectl get ns fleet >/dev/null 2>&1 || kubectl create ns fleet
 umask 077; D=$(mktemp -d)
 openssl rand -hex 32 | tr -d '\n' > "$D/enroll-key"
 openssl rand -hex 24 | tr -d '\n' > "$D/scada-write-token"
+openssl rand -hex 24 | tr -d '\n' > "$D/chaos-token"
 for ns in aiops plant; do
   kubectl -n "$ns" create secret generic visr-fleet --from-file="$D/enroll-key" \
-    --from-file="$D/scada-write-token" --dry-run=client -o yaml | kubectl apply -f -
+    --from-file="$D/scada-write-token" --from-file="$D/chaos-token" --dry-run=client -o yaml | kubectl apply -f -
 done
 # the base PLC token = HMAC-SHA256(enroll-key, plc name), the same rule the api uses for new PLCs
 printf '%s' plc-stamping | openssl dgst -sha256 -hmac "$(cat "$D/enroll-key")" -r | cut -d' ' -f1 \
@@ -351,7 +361,9 @@ curl -s -X POST localhost:9200/reset
 
 # 6.5 dashboard (VISR)
 echo "https://<box-ip-or-tailscale>:30443"     # 30080 redirects here. Log in as viewer or operator.
-# Notes (the operator console, LOG-062, one screen at 1920x1080 and 100 % zoom):
+# Notes (the operator console, LOG-062, one screen at 1920x1080 and 100 % zoom). LOG-104 changed the
+# console after these notes (the digital-twin theme, information on demand, machine tag chips), so the
+# tab names below can differ from the console of branch main (audit DOC-3):
 #  - Assets (left) is the PRIMARY plant view: machines grouped by rail and coolant loop, fed by
 #    /api/plant (sim /state proxy). A click opens the machine in the Selected tab: its values, a
 #    Grafana trend of that asset only (skn-plant panel 4), and its SCADA tags (/api/tags). The Edge tab holds the pod gauges. The Trends tab holds the Grafana
@@ -370,7 +382,7 @@ echo "https://<box-ip-or-tailscale>:30443"     # 30080 redirects here. Log in as
 | Works on forge (last checked 2026-09-28) | Still open |
 |---|---|
 | 64Gi/5Gi volumes laid out and **claimRef-pinned**. Prometheus on the slow disk for 30 days, and no Prometheus or Grafana NodePort (5.2c, 2026-10-03) | |
-| Plant physics with the realism pass (LOG-100): PS1 to PS6 injectable from the fault shell, cascades emerge | **The one-day soak** (`soak/soak.sh`, LOG-102). The run of 2026-09-27 stopped at a power cut in cycle 2 (LOG-106). |
+| Plant physics with the realism pass (LOG-100): PS1 to PS6 injectable from the fault shell, cascades emerge. The one-day soak (`soak/soak.sh`, LOG-102): the run of 2026-09-27 stopped at a power cut (LOG-106), and LOG-107 (2026-10-05) records a full one-day run | |
 | Full proof run 3 (2026-09-22, LOG-079): all seven scenarios and the refusals (401, 409, 403) | **PS7** (supply dip) still roots a machine, not `incomer-1` (SCENARIOS.md 4.5). |
 | Scenario watch on the LOG-100 plant (2026-09-26, LOG-103) | The open findings of the watch and the partial soak (SCENARIOS.md status). |
 | OpenPLC trip interlock: a trip per machine, latched, web login from Secret `plant/openplc-auth`, REST API off (LOG-077, LOG-100) | **FIELD_RESEARCH S5:** the api auth Secrets are still `optional: true`. |

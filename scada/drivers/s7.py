@@ -17,6 +17,11 @@ sets the bit and writes the byte back.
 Real S7-1200/1500: the PLC must allow PUT/GET, and each DB read must have optimized block
 access turned off, or the byte offsets do not exist. last_rtt_ms is the wall time of the
 read exchanges of one poll. The connect time is not part of it.
+
+Each exchange has a timeout of `timeout` seconds (2 s, as the Modbus driver), so a PLC that stops
+answering frees the poll thread and the driver lock. python-snap7 3.x connects with its own 5 s and
+has no connect argument for it: the driver sets the connection's timeout after the connect (audit
+PL-7).
 """
 from __future__ import annotations
 
@@ -71,8 +76,9 @@ class S7Driver:
     kind = "s7comm"
 
     def __init__(self, host: str, port: int = 102, rack: int = 0, slot: int = 1, db: int = 1,
-                 regmap: RegMap | None = None):
+                 regmap: RegMap | None = None, timeout: float = 2.0):
         self.host = host
+        self.timeout = float(timeout)
         self.port = int(port)
         self.rack = int(rack)
         self.slot = int(slot)
@@ -91,6 +97,10 @@ class S7Driver:
             import snap7                                 # imported here: only S7 PLCs need it
             client = snap7.Client()
             client.connect(self.host, self.rack, self.slot, self.port)
+            conn = getattr(client, "connection", None)      # python-snap7 3.x: the ISO-on-TCP connection
+            if conn is not None and getattr(conn, "socket", None) is not None:
+                conn.timeout = self.timeout
+                conn.socket.settimeout(self.timeout)
             self._client = client
         return self._client
 

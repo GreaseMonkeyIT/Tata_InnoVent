@@ -5,6 +5,8 @@
 # It asks for the sudo password once, and for the viewer and operator dashboard passwords when the
 # dashboard Secrets do not exist yet. Every step is safe to run again. Next step: deploy/golive.sh.
 set -euo pipefail
+# audit DP-1: the overhaul tree never acts on the main stack (see ../.visr-overhaul)
+[ -f "$(cd "$(dirname "$0")/.." && pwd)/.visr-overhaul" ] && { echo "$(basename "$0"): refused in the overhaul tree: it would act on the main stack (.visr-overhaul, audit DP-1). Run it from the main folder." >&2; exit 3; }
 export KUBECONFIG="$HOME/.kube/config"
 
 echo "== 1/5 local image registry and the k3s mirror file"
@@ -67,14 +69,17 @@ for ns in plant fleet; do kubectl get ns "$ns" >/dev/null 2>&1 || kubectl create
   if kubectl -n aiops get secret visr-fleet >/dev/null 2>&1; then
     kubectl -n aiops get secret visr-fleet -o jsonpath='{.data.enroll-key}' | base64 -d > "$D/enroll-key"
     kubectl -n aiops get secret visr-fleet -o jsonpath='{.data.scada-write-token}' | base64 -d > "$D/scada-write-token"
+    kubectl -n aiops get secret visr-fleet -o jsonpath='{.data.chaos-token}' | base64 -d > "$D/chaos-token"
     echo "visr-fleet exists, its keys stay unchanged"
   else
     openssl rand -hex 32 | tr -d '\n' > "$D/enroll-key"
     openssl rand -hex 24 | tr -d '\n' > "$D/scada-write-token"
   fi
+  # the fault injectors' own token (audit PL-6): made once, when the Secret does not have it yet
+  [ -s "$D/chaos-token" ] || openssl rand -hex 24 | tr -d '\n' > "$D/chaos-token"
   for ns in aiops plant; do
     kubectl -n "$ns" create secret generic visr-fleet --from-file="$D/enroll-key" \
-      --from-file="$D/scada-write-token" --dry-run=client -o yaml | kubectl apply -f -
+      --from-file="$D/scada-write-token" --from-file="$D/chaos-token" --dry-run=client -o yaml | kubectl apply -f -
   done
   # the base PLC token = HMAC-SHA256(enroll-key, plc name), the same rule the api uses for new PLCs
   printf '%s' plc-stamping | openssl dgst -sha256 -hmac "$(cat "$D/enroll-key")" -r | cut -d' ' -f1 \

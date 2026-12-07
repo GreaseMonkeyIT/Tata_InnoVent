@@ -9,9 +9,15 @@ around each real scan. Machine physics stays in plant-sim.
 ## What it does
 
 - Compiles an IEC 61131-3 Structured Text task (the subset in `FLEET.md` 5.1) into Python
-  closures. A compile error reports the line and the column.
+  closures. A compile error reports the line and the column. Names and numbers use ASCII letters
+  and digits only, as IEC 61131-3 specifies. A source that nests more than 40 levels while it is
+  read (brackets, unary operators, statements), or whose tree is more than 120 levels deep (for
+  example a sum of about 120 terms), is a compile error. These limits keep the compiler and the
+  scan inside the Python stack (audit PL-2, 2026-12-05).
 - Runs the task in a scan loop at the task interval. After each scan it writes the system words
-  `%MW0..%MW4`: scan time, scan count, state, overruns, and the task checksum.
+  `%MW0..%MW4`: scan time, scan count, state, overruns, and the task checksum. Only the runtime
+  writes them: the SCADA port refuses a write to them (Modbus exception 02; S7 puts the bytes back)
+  and counts it in `denied_writes`, so SCADA can write `%MW5..%MW63` only (audit PL-3, 2026-12-05).
 - Serves the memory image on three ports:
 
 | Port | Protocol | User | Map |

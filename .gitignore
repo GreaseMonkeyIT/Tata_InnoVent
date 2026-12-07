@@ -42,6 +42,8 @@ frames/
 design_frames/
 LabVIEW_CLAD/
 video/takes/
+video/.cache/
+video/.browser/
 # the title card of the demo video (2026-09-30), a local video asset
 splash.html
 # field research with presentation notes about the jury (2026-09-17). The repo is PUBLIC.
@@ -62,10 +64,11 @@ industry_data/
 # --- college lab material, not ours to publish (LOG-064) ---
 mechatronics_lab_manual.pdf
 
-# NOTE — dashboard/app/fonts/IndustryTest-*.otf are Fontfabric TRIAL weights. They are
+# NOTE: dashboard/app/fonts/IndustryTest-*.otf are Fontfabric TRIAL weights. They are
 # COMMITTED so a fresh clone can build the dashboard image (next/font/local needs the
-# files), on the assumption this repo stays PRIVATE to the team. If the repo ever goes
-# public, uncomment the line below and swap to licensed files first (LOG-014).
+# files). They were committed for a private repo. The repo is public now (audit X-6), so
+# the trial files are public too. Swap to licensed files, then uncomment the line below
+# (LOG-014). The operator decides when.
 # dashboard/app/fonts/*.otf
 # vendor datasheets and standards notes: copyrighted, kept local (the model docs cite the URLs)
 /references/

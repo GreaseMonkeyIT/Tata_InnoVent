@@ -44,6 +44,7 @@ to 127.0.0.1 by default.
 | `GET /info` | The run: seed, split, day of the year, warm-up, lead, sample period, tags, commands and the documents (wiring) |
 | `GET /clock` | Plant time, time of day, speed, anchor, lag, warm-up state, the last sample index |
 | `GET /samples?from=i&limit=n` | The readings from sample `i`, at most 3,600 rows: `[i, plant s, [one value per tag]]`, in the order of `tags` |
+| `GET /meters?from=i&limit=n` | The energy ledger's readings from sample `i`, in the same form: the energy registers, the counters, the machine states and the weather, as the plant gives them (`energy/meters.py` `ledger_tags`, 100 tags). A meter reading system reads these from the meters, not through the engine's documents. The ledger applies its own meter errors. The answer also gives the run's identity: `seed`, `run` (an id made when the service starts) and `newest` (the newest sample), so the ledger sees a restart (audit EN-4). `/samples` does not change (test). |
 | `GET /metrics` | Prometheus text: `visr_value{tag, station}` for each number of the last sample (the metric of the console preview), `visr_plant_seconds`, `visr_plant_speed` |
 | `GET /faults` | The fault log: fault, severity, magnitude, onset, state, the plant times on and off |
 | `POST /fault` | `{"fid": "F6", "severity": 0.5}`, and `"onset_s"` (seconds after the warm-up) if the fault is for later. Without it, the fault starts now. |
@@ -134,7 +135,8 @@ it stays off.
 incident opened: the counterfactual of `eval/cf.py` (the engine's rule since LOG-124) on the samples
 it has kept, and the graph rule of `score_fault` as the cross-check. Without a counterfactual answer it
 takes the graph rule's root. An incident closes 10 min after the last alarm of its machines (a project
-choice). Several incidents can be open at a time.
+choice). Several incidents can be open at a time. The console lists every open incident, not only the one
+that leads its verdict (dashboard/README.md).
 
 The engine keeps the samples of the last 8 h for the counterfactual, the length of a batch run (the
 lead and 6 h). Up to that length the counterfactual sees the whole run, as in a batch run. After it the
@@ -165,6 +167,11 @@ the fault. In one of these runs (F2, seed 62001) the batch names the washer and 
 press-1, the true root. The live engine also shows its false alarms: 11 incidents before an onset in
 the 37 fault and pair runs, and 4 in the 5 normal days of 6 h.
 
+The engine reads `live-pack.pkl` and `models.pkl` with an unpickler that takes only Python containers,
+numbers and the numpy array constructors (`SAFE_GLOBALS` in `engine.py`). A pack that names any other
+class or function is refused, so a planted pack cannot run code in the engine (audit LV-1). The
+offline tools (`live/score.py`, `eval/`) still use `pickle.load` on the operator's own files.
+
 ## The engine service (`engine_service.py`)
 
 ```
@@ -177,9 +184,51 @@ the models. It steps the engine through every sample in order. If it starts afte
 has dropped the start of the run, the first 2 h of the samples it gets are its lead, and `/state` says
 so (`late_start`).
 
+`--cap 2` holds each CUSUM sum of every node at 2 times its limit (audit E-1). Without a cap, a sum
+grows for as long as a fault lasts. The alarm goes off only when the sum is back at 0, so after a long
+fault the sum alone keeps the machine in alarm for hours. With the cap, a sum is back at 0 about
+`cap x limit / k` samples after the residual is back in its normal range. The cap does not change when
+a sum first passes its limit, so the first alarm of a fault comes at the same sample.
+
+The cap is one rule for every node, set by `set_cap` in `engine.py`. It limits the time after a repair,
+but that time can still be hours, for two reasons:
+
+- **The limit of a node.** A sum falls by about `k` in each sample, so from the cap it needs about
+  `cap x limit / k` samples to reach 0. With cap 2, that is about 3 min for a limit of 48 and a `k` of
+  0.5. It is about 1.8 h for a limit of 2,200 and a `k` of 0.7. Each node has two kinds of sum, one on
+  the residual and one on the variance of the residual, each with its own limit.
+- **The residual.** The models filter their inputs with time constants up to 2 h, and a utility network
+  needs time to settle. The sums start to fall only when the residual and its variance are back in their
+  normal range.
+
+A trial on the forge preview (2026-12-07, seed 60000, the V30 pack, cap 2): F6 at severity 0.6 for
+12 min, then cleared. The engine raised the first alarm 28 s after the onset and named compressor-1
+120 s later. After the clear:
+
+| Node | Residual back in its normal range | Sums | Alarm |
+|---|---|---|---|
+| `compressor-1:loop` | at once | limit 47, at 0 after about 8 min. With no cap the sum stood at 160 times its limit, which needs about 4 h. | Ended about 8 min after the clear |
+| `compressor-1` | after about 20 min | The sums on the residual (limit 48) were at 0 after about 30 min. The variance sum (limit 2,193, `k` 0.64 to 0.72) stayed at the cap for about 45 min, then fell to 0.9 times its limit at 104 min. With no cap it stood at 11 times its limit. | Still on 111 min after the clear |
+| `compressor-1:air` | three outputs after about 30 min, the fourth (`leak-1.air_bar`) after about 80 min | The variance sum (limit 2,388, `k` 0.5 to 0.72) stayed at the cap for about 70 min and was at 1.4 times its limit at 104 min. With no cap it stood at 13 times its limit. | Still on 111 min after the clear |
+
+So the cap changes a latch of about half a day into a latch of 2 to 4 h for the nodes with a large
+limit, and into minutes for the nodes with a small limit. To end an alarm soon after a repair on every
+node, the engine needs a second rule, for example a restart of a machine's sums and filters when the
+operator confirms the repair (the second option of audit E-1). That rule is not built.
+
+The check of the campaign `20261116T225800Z-nodes` (218 saved runs of 6 h, 140 with a fault) gives the
+same scores with cap 2 and with no cap: the alarms of the batch and the stream differ in 0 runs, and the
+live engine names the true root in 113 of 140 runs. With the cap, 139 incidents close before the end of
+their run (117 with no cap). In 7 runs an alarm ends and comes back, which gives 9 more incidents (327
+against 318).
+
+The preview (`deploy/console-preview.sh`) starts the engine with `--cap 2`. `VISR_CAP=0` starts it
+with no cap. `python -m live.engine check <campaign> --cap 2` runs the batch and the stream with the
+cap on the saved runs of a campaign. The bench scores (`eval/nodes.py`) keep their default, no cap.
+
 | Request | Answer |
 |---|---|
-| `GET /state` | The last scored sample and its plant time, every node's alarm and coverage, the machines in alarm, the open incidents, an error if the feed stopped |
+| `GET /state` | The last scored sample and its plant time, every node's alarm and coverage, the machines in alarm, the open incidents, the cap in use (`cap`), an error if the feed stopped |
 | `GET /incidents` | Every incident: when it opened (sample and plant time), its root (`named`, from `named_cf` or `named_graph`), the counterfactual's top scores, the candidates and victims, when it closed |
 | `GET /metrics` | Prometheus text: `visr_alarm{node, station}`, `visr_machine_alarm{station}`, `visr_incidents_open`, `visr_engine_sample` |
 | `GET /healthz` | `ok` |
@@ -205,10 +254,13 @@ readings of `/samples` do not change (test). The service keeps 4 h of value rows
 tracking events.
 
 The console finds the live plant at `/api/live/plant` and the engine at `/api/live/engine`
-(`dashboard/README.md`, live mode). Its verdict is the engine's newest open incident with a named
-root: the root, the candidates and victims as the affected stations, the engine's reason in one
-sentence (the counterfactual, or the graph rule), and a strength (the share of the root's
-counterfactual score in the two best scores). Grafana gets the live values from the replay exporter
+(`dashboard/README.md`, live mode). Its verdict is one of the open incidents with a named root: the
+first one that has a machine in alarm now, else the newest. It shows the root (all candidates of a
+tie), the victims as the affected stations, the engine's reason in one sentence (the counterfactual,
+or the graph rule), and a strength (the share of the root's counterfactual score in the two best
+scores). The console shows "no verdict", never a normal plant, when the engine does not answer for
+10 s, reports an error, warms up, or is more than 60 s behind the plant. Machines in alarm before a
+root is named show as alarms at once. Grafana gets the live values from the replay exporter
 in live mode (`VISR_LIVE`): it appends the same floor recording and maps wall time to plant time with
 the plant's clock.
 

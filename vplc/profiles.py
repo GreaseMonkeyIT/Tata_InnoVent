@@ -14,7 +14,7 @@ PROFILES = {
     "generic-iec": {"label": "IEC 61131-3 soft PLC", "protocol": "modbus", "scada_port": 502},
 }
 
-NAME_RE = re.compile(r"^plc-[a-z0-9]([-a-z0-9]{0,16}[a-z0-9])?$")
+NAME_RE = re.compile(r"^plc-[a-z0-9]([-a-z0-9]{0,16}[a-z0-9])?\Z")    # \Z: no trailing newline (audit PL-1)
 
 
 def protocol_block(profile_id, host, scada_port):

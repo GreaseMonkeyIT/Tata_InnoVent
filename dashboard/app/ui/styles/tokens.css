@@ -44,6 +44,20 @@
   --margin: 24px;
   --row: 28px;
   --group-gap: 32px;
+
+  /* the industrial theme (2026-12-05): steel chrome, the Stage 2 teal as the brand rule only (never a
+     status), steel header bands on windows, a faint engineering grid on the ground. Titles use a DIN-style
+     face (Bahnschrift ships with Windows); values and body text keep --font. Status colors do not change. */
+  --chrome: #1d2730;          /* top bars */
+  --chrome-ink: #e8edf1;      /* 13.0 on --chrome */
+  --chrome-muted: #a9b6c1;    /* 7.6 on --chrome */
+  --chrome-select: #7fb2ff;   /* commands on the chrome: 6.9 */
+  --brand: #12c6b3;           /* Stage 2 teal: the brand rule under the top bar, the VISR mark */
+  --head: #d3d9df;            /* window header band */
+  --head-ink: #14171b;
+  --page: #dde2e7;            /* the ground of the map and energy pages */
+  --grid: rgba(29, 39, 48, 0.05);
+  --font-head: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", "Segoe UI", Arial, sans-serif;
 }
 
 :root[data-theme="dark"] {
@@ -69,4 +83,14 @@
   --halo: #15191d;
   --track: rgba(255, 255, 255, 0.1);
   --band-fill: rgba(255, 255, 255, 0.2);
+
+  --chrome: #0b1015;
+  --chrome-ink: #e8edf1;
+  --chrome-muted: #93a1ad;
+  --chrome-select: #7fb2ff;
+  --brand: #12c6b3;
+  --head: #222b34;
+  --head-ink: #e8eaed;
+  --page: #12171c;
+  --grid: rgba(255, 255, 255, 0.035);
 }

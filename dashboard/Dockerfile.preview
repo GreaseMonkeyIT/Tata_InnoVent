@@ -1,16 +1,19 @@
 # The console preview (LOG-121): the same static export as Dockerfile, served by a plain nginx
-# (nginx.preview.conf) with no TLS, no login and no API proxy. The preview runs on the plant
-# recording and the mock verdict only. deploy/console-preview.sh builds and runs it on forge.
+# (nginx.preview.conf) with no TLS and no login. Its nginx proxies Grafana, the replay clock and, with
+# LIVE=1, the live plant and engine services (GET only, no fault log). Without the live services the
+# preview plays the plant recording. deploy/console-preview.sh builds and runs it on forge.
 # The plant recording (public/floor/replay.json, gitignored, from plant/floor/replay.py) must be in
 # the build context.
-FROM node:20-alpine AS build
+# Base images are pinned by digest (audit X-2, 2026-12-05): the digest of the image that forge's
+# last build used. A rebuild then gets the same base. Change a pin on purpose, after a test.
+FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 RUN test -f public/floor/replay.json && npm run build
 
-FROM nginx:alpine
+FROM nginx:alpine@sha256:8b1e78743a03dbb2c95171cc58639fef29abc8816598e27fb910ed2e621e589a
 COPY nginx.preview.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/out /usr/share/nginx/html
 EXPOSE 80

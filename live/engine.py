@@ -433,11 +433,37 @@ class Engine:
 
 # ------------------------------------------------------------------------------- the pack --
 
+# audit LV-1 (2026-12-05): pickle.load runs any callable that a file names, so a planted pack would run
+# code in the engine container. The engine reads its packs with an unpickler that takes only these
+# globals: the containers and numbers of Python and the numpy array and dtype constructors (the
+# "restricting globals" recipe of the pickle documentation). The packs of 2026-10-21 and 2026-11-16 name
+# only numpy.dtype, numpy._core.numeric._frombuffer and numpy._core.multiarray.scalar. A pack that
+# names anything else is refused. The native engine's hashed, typed pack is the fix for the product.
+SAFE_GLOBALS = {
+    ("builtins", n) for n in ("dict", "list", "tuple", "set", "frozenset", "bytearray", "complex",
+                              "float", "int", "str", "bytes", "bool", "slice", "range")
+} | {("collections", "OrderedDict"), ("numpy", "dtype"), ("numpy", "ndarray")} | {
+    (mod, n) for mod in ("numpy.core.multiarray", "numpy._core.multiarray") for n in ("_reconstruct", "scalar")
+} | {(mod, "_frombuffer") for mod in ("numpy.core.numeric", "numpy._core.numeric")}
+
+
+class PackUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if (module, name) not in SAFE_GLOBALS:
+            raise pickle.UnpicklingError(f"a pack may not name {module}.{name} (audit LV-1)")
+        return super().find_class(module, name)
+
+
+def safe_load(fh):
+    """pickle.load with only SAFE_GLOBALS (LV-1)."""
+    return PackUnpickler(fh).load()
+
+
 def load_campaign(results, view_dir=None):
     """The trained nodes, the documents and the runs of a campaign (models.pkl). view_dir: where the
     views are when the campaign ran on another machine (the file names stay)."""
     with open(os.path.join(results, "models.pkl"), "rb") as fh:
-        m = pickle.load(fh)
+        m = safe_load(fh)
     if view_dir:
         def re(p):
             return os.path.join(view_dir, os.path.basename(p))
@@ -466,7 +492,7 @@ def build_pack(results, view_dir=None, workers=4, calib_step=4):
         cal_w = [x for f in [ex.submit(_calib_terms, p) for _, p in calib] for x in f.result()]
     sig2 = CF.free_variance(cal_w, m["wiring"])
     with open(os.path.join(results, "models.pkl"), "rb") as fh:
-        raw = pickle.load(fh)
+        raw = safe_load(fh)
     pack = {"nodes": raw["nodes"], "wiring": raw["wiring"], "sig2": sig2, "meta": raw["meta"],
             "campaign": os.path.basename(os.path.normpath(results)), "calib_windows": len(cal_w)}
     with open(os.path.join(results, PACK), "wb") as fh:
@@ -476,9 +502,21 @@ def build_pack(results, view_dir=None, workers=4, calib_step=4):
 
 def load_pack(path):
     with open(path, "rb") as fh:
-        p = pickle.load(fh)
+        p = safe_load(fh)
     p["nodes"] = {n: N.Node.from_state(s) for n, s in p["nodes"].items()}
     return p
+
+
+def set_cap(nodes, cap):
+    """Hold each CUSUM sum of every node at cap x its limit (audit E-1), or at no limit (None or 0).
+    One rule for every node. Call it before `Engine(nodes, ...)`: a StreamNode reads the cap when it is
+    made. The batch (`Node.alarms`) and the counterfactual read the same field, so they stay equal to
+    the stream. With a cap, a sum is back at 0 about cap x limit / k samples after the residual and its
+    variance are back in their normal range. For a node with a large limit that is still hours: about
+    1.8 h at cap 2 for a limit of 2,200 and a k of 0.7 (live/README.md, the trial of 2026-12-07)."""
+    for nd in nodes.values():
+        nd.cap = float(cap) if cap else None
+    return nodes
 
 
 # ------------------------------------------------------------------------------ the check --
@@ -502,8 +540,9 @@ def samples_of(run):
 _CHECK = {}
 
 
-def _init_check(pack_path):
+def _init_check(pack_path, cap=None):
     _CHECK["pack"] = load_pack(pack_path)
+    set_cap(_CHECK["pack"]["nodes"], cap)
 
 
 def check_run(key, path, info, cf_named=None, second_roots=False):
@@ -561,7 +600,7 @@ def check_run(key, path, info, cf_named=None, second_roots=False):
     return out
 
 
-def check(results, view_dir=None, keys=None, workers=4, cf_root=None, second_roots=False):
+def check(results, view_dir=None, keys=None, workers=4, cf_root=None, second_roots=False, cap=None):
     pack_path = os.path.join(results, PACK)
     m = load_campaign(results, view_dir)
     roots = {}
@@ -574,7 +613,7 @@ def check(results, view_dir=None, keys=None, workers=4, cf_root=None, second_roo
     jobs = [(k, m["runs"][k]) for k in (keys or [k for k in m["runs"] if not k.startswith("train|")])]
     jobs = [(k, v) for k, v in jobs if os.path.exists(v[0])]
     out = []
-    with cf.ProcessPoolExecutor(max_workers=workers, initializer=_init_check, initargs=(pack_path,)) as ex:
+    with cf.ProcessPoolExecutor(max_workers=workers, initializer=_init_check, initargs=(pack_path, cap)) as ex:
         futs = {ex.submit(check_run, k, p, info, roots.get(k), second_roots): k for k, (p, info) in jobs}
         for f in cf.as_completed(futs):
             r = f.result()
@@ -599,6 +638,8 @@ def main(argv=None):
     a2.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     a2.add_argument("--out", help="write the result rows here (JSON)")
     a2.add_argument("--second-roots", action="store_true", help="the engine names second roots inside incidents (Engine)")
+    a2.add_argument("--cap", type=float, default=None,
+                    help="hold each CUSUM sum at this multiple of its limit, in the batch and in the stream (default: no limit)")
     a = ap.parse_args(argv)
     if a.cmd == "pack":
         t0 = time.time()
@@ -606,7 +647,7 @@ def main(argv=None):
         print(f"{PACK}: {len(p['nodes'])} nodes, sig2 from {p['calib_windows']} calibration windows ({time.time() - t0:.0f} s)")
         return 0
     keys = json.load(open(a.keys)) if a.keys else None
-    rows = check(a.results, a.views, keys, a.workers, second_roots=a.second_roots)
+    rows = check(a.results, a.views, keys, a.workers, second_roots=a.second_roots, cap=a.cap)
     if a.out:
         with open(a.out, "w") as fh:
             json.dump(rows, fh, indent=1)

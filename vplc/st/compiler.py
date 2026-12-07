@@ -785,8 +785,12 @@ def compile_task(source, reserve_system_words=True):
         raise CompileError("the task source must be text")
     sf = parse(source)
     c = _Compiler(source, reserve_system_words)
-    c.declare(sf.program.decls)
-    interval_ms, task_name = c.interval(sf)
-    body = c.block(sf.program.body)
+    try:
+        c.declare(sf.program.decls)
+        interval_ms, task_name = c.interval(sf)
+        body = c.block(sf.program.body)
+    except RecursionError:
+        # parse() limits the depth, so this is a last guard only (audit PL-2)
+        raise CompileError("the source is nested too deeply to compile, split it with temporary variables") from None
     return CompiledTask(source, sf.program.name, interval_ms, c.symbols, c.local_inits, c.fb_classes, body,
                         task_name)

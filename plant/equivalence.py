@@ -14,8 +14,11 @@ tolerance is zero: every value equal, bit for bit (NaN equal to NaN). A change t
 largest differences per tag; such a change must also pass plant/verify_plant.py. A change that adds
 tags gives --new-tags: every tag of the reference must still be there and equal.
 
-The runs are those of eval/nodes.py: the site weather, the day of the year from the seed, a 30 min
-warm-up, one sample per second, a fault from the registry at a severity and onset from the seed.
+The runs are like those of eval/nodes.py, not the same: the site weather, a 30 min warm-up, one
+sample per second, and a fault from the registry at a severity and onset that this gate draws from the
+seed. The gate passes no day of the year, so a seed runs on another weather day than in eval/nodes.py,
+and the fault draws are its own. The gate still checks what it must: two copies of the plant code give
+the same values for the same run (audit DOC-7).
 """
 import argparse
 import concurrent.futures as cf

@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-NAME_RE = re.compile(r"^plc-[a-z0-9]([-a-z0-9]{0,16}[a-z0-9])?$")
+NAME_RE = re.compile(r"^plc-[a-z0-9]([-a-z0-9]{0,16}[a-z0-9])?\Z")    # \Z: no trailing newline (audit PL-1)
 PHASES = ("requested", "scheduled", "running", "enrolled", "polling", "in_window")
 
 PROFILES = [

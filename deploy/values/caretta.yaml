@@ -7,6 +7,9 @@
 # Prometheus /metrics endpoint on the annotated port -- the README routes metrics through the bundled
 # VM, so if caretta_links_observed is empty in our Prometheus, either set prometheus.io/port to the
 # agent's real metrics port, or re-enable victoria-metrics-single and query Caretta's VM instead.
+# Answered on forge (audit DP-13): (a) holds: Caretta saw the plant flows on 2026-09-26
+# (deploy/netpol.sh). (b) holds: the main stack's Prometheus held 388 caretta_links_observed series
+# on 2026-12-05, read by the api's topology (api/main.py).
 victoria-metrics-single:
   enabled: false
 grafana:

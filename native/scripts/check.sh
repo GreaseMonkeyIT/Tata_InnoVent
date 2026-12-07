@@ -16,7 +16,15 @@ cargo build --release -p visr-engine -p isa-scan
 cargo build -p visr-engine
 
 echo "== tests (release: the goldens, both paths)"
-cargo test --release -p visr-engine -p isa-scan -- --nocapture 2>&1 | grep -E '^(case|cusum|    limit|limit cases|test |test result)'
+# The full output goes to a log. On a failure the script prints all of it, not only the filtered lines
+# (audit NT-1).
+LOG="$(mktemp)"
+if ! cargo test --release -p visr-engine -p isa-scan -- --nocapture >"$LOG" 2>&1; then
+  cat "$LOG"
+  echo "== tests failed (full output above)"
+  exit 1
+fi
+grep -E '^(case|cusum|    limit|limit cases|test |test result)' "$LOG"
 
 echo "== the switch: VISR_ISA=base"
 GOLD="${VISR_GOLDENS:-work/synthetic}"

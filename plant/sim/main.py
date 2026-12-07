@@ -205,7 +205,8 @@ class Supply:
 
 
 class Rail:
-    """A shared DC bus: V = supply.voltage - i_total * r_src. The coupling medium.
+    """A shared supply rail: V = supply.voltage - i_total * r_src. The coupling medium. A simplified
+    400 V three-phase feeder: the drop has no sqrt(3) and no power factor (audit PS-1).
 
     `v_nom` is the fixed RATING. Every threshold, band, and ratio uses `v_nom`, never the live
     supply. A motor does not re-rate itself when the grid sags, and a threshold that tracks the

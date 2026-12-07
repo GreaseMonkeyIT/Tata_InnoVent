@@ -2,7 +2,9 @@
 # Build is source-based (their install.sh) and SLOW (~10-15 min, once); runtime is light.
 # BOX-VERIFY (LOG-033): this image + the headless program upload in entrypoint.sh are the
 # unproven steps of 2F — prove them early; until then the sim runs open-loop by design.
-FROM debian:bookworm
+# Base images are pinned by digest (audit X-2, 2026-12-05): the digest of the image that forge's
+# last build used. A rebuild then gets the same base. Change a pin on purpose, after a test.
+FROM debian:bookworm@sha256:30482e873082e906a4908c10529180aefb6f77620aea7404b909829fadc5d168
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git curl sudo build-essential pkg-config autoconf automake libtool \
         python3 python3-pip sqlite3 cmake bison flex ca-certificates \

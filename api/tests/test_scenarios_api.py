@@ -29,7 +29,8 @@ def _scada(derate=100):
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     for k, v in {"AUDIT_PATH": str(tmp_path / "audit.jsonl"), "VISR_OPERATOR_TOKEN": TOKEN,
-                 "FLEET_ENROLL_KEY": "enroll-key", "SCADA_WRITE_TOKEN": "write-token", "TASKS_DIR": TASKS,
+                 "FLEET_ENROLL_KEY": "enroll-key", "SCADA_WRITE_TOKEN": "write-token", "CHAOS_TOKEN": "chaos-token",
+                 "TASKS_DIR": TASKS,
                  "FLEET_BACKGROUND": "0", "INTEGRITY_BACKGROUND": "0", "RELIEF_CHECK_S": "0",
                  "PLANT_URL": "http://plant.test:9200", "SCADA_URL": "http://scada.test:9300",
                  "EWS_URL": "http://ews.test:8090", "ENGINE_URL": "http://engine.test:9100",
@@ -129,10 +130,10 @@ def test_trigger_dispatches_to_each_owner(api):
                      "http://plant.test:9200/fault/PS4B"]
     assert client.post("/api/scenarios/PS4A/trigger", headers=H).json()["owner"] == "ews"
     assert calls[-1][:2] == ("POST", "http://ews.test:8090/fault/PS4A")
-    assert calls[-1][3]["X-Scada-Token"] == "write-token"
+    assert calls[-1][3] == {"X-Chaos-Token": "chaos-token"}          # audit PL-6: not the write token
     assert client.post("/api/scenarios/PS6/trigger", headers=H).json()["plane"] == "edge"
     assert calls[-1][:3] == ("POST", "http://scada.test:9300/chaos/leak", {"mib_per_s": 0.5})
-    assert calls[-1][3]["X-Scada-Token"] == "write-token"
+    assert calls[-1][3] == {"X-Chaos-Token": "chaos-token"}
     assert [e["target"] for e in _rows(main, verb="trigger", status="fired")] == ["PS1", "PS3", "PS4B", "PS4A", "PS6"]
     n = len(main.AUDIT.entries(0))
     assert client.post("/api/scenarios/PS0/trigger", headers=H).status_code == 501
@@ -150,7 +151,8 @@ def test_reset_dispatches_to_each_owner_and_ps4a_restores_the_setpoint(api):
     assert client.post("/api/scenarios/PS4A/reset", headers=H).status_code == 200
     write, ews = calls[-2], calls[-1]
     assert write[1] == "http://scada.test:9300/fleet/plc-stamping/write" and write[2] == {"tag": TAG, "value": 100}
-    assert ews[1] == "http://ews.test:8090/reset" and ews[3]["X-Scada-Token"] == "write-token"
+    assert ews[1] == "http://ews.test:8090/reset" and ews[3] == {"X-Chaos-Token": "chaos-token"}
+    assert write[3] == {"X-Scada-Token": "write-token"}       # audit PL-6: the restore is a setpoint write
     [restore] = _rows(main, verb="restore")
     assert restore["status"] == "restored" and restore["target"] == "press-1"
     assert restore["evidence"] == {"plc": "plc-stamping", "tag": TAG, "from": 30, "to": 100, "reason": "scenario reset"}

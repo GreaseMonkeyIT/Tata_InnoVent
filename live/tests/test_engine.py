@@ -131,6 +131,37 @@ def test_cap_on_the_sums_ends_the_alarm_after_the_fault_ends(trained):
     assert np.array_equal(nd.alarms(r), free)
 
 
+def test_set_cap_gives_every_node_of_an_engine_the_limit(trained):
+    """`set_cap` (the engine service's --cap) puts one limit on every node. An engine made after it
+    ends the alarm of a fault that ended; an engine made with no cap keeps it to the end of the run."""
+    nodes, run = trained
+    one = {"a": nodes["cusumk"]}
+    r = run(2400)
+    y = np.array(r["a.y"], float)
+    y[900:1200] += 3.0
+    r = N.Run(dict(r, **{"a.y": y, "a.mode": np.where(y > 0.5, "hi", "lo")}), r.lead)
+
+    def last_alarm(cap):
+        E.set_cap(one, cap)
+        eng = E.Engine(one, {"a": DOC})
+        assert eng.sn["a"].cap == (cap or None)
+        eng.start(r.lead)
+        on = []
+        for s in E.samples_of(r):
+            eng.step(s)
+            if eng.t >= 0:
+                on.append(eng.on["a"])
+        return int(np.flatnonzero(on)[-1])
+    try:
+        end = 1200 - r.lead
+        free, zero, capped = last_alarm(None), last_alarm(0), last_alarm(2.0)
+        assert free == zero > end + 500                    # None and 0: no limit, in alarm long after the fault
+        assert capped < end + 200                           # the limit: the alarm ends soon after the fault
+    finally:
+        E.set_cap(one, None)
+    assert all(nd.cap is None for nd in one.values())
+
+
 class _Scripted:
     """A node whose alarm follows a script: on in the given [start, end) samples, after the lead."""
 
@@ -305,3 +336,23 @@ def test_rules_without_a_stream_are_refused(trained):
     nd.rule = "gate"
     with pytest.raises(ValueError):
         E.StreamNode(nd)
+
+
+def test_packs_load_only_plain_data():
+    # audit LV-1: the engine's unpickler takes numpy arrays and Python containers, nothing that runs code
+    import io
+    import pickle
+    import numpy as _np
+    import pytest as _pt
+    from live import engine as _E
+    pack = {"nodes": {"a": {"w": _np.arange(6.0).reshape(2, 3), "k": _np.float64(0.5), "n": 3}},
+            "meta": ("x", [1, 2], {1.5})}
+    got = _E.safe_load(io.BytesIO(pickle.dumps(pack)))
+    assert (got["nodes"]["a"]["w"] == pack["nodes"]["a"]["w"]).all() and got["meta"] == pack["meta"]
+
+    class Evil:
+        def __reduce__(self):
+            import os
+            return (os.system, ("echo planted",))
+    with _pt.raises(pickle.UnpicklingError):
+        _E.safe_load(io.BytesIO(pickle.dumps(Evil())))

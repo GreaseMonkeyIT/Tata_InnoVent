@@ -32,7 +32,9 @@ The slot is what keeps everything downstream unchanged: the tag table (fleet.py)
 so `FLEET.<PLC>.<MACHINE>.AMPS` is the same tag whatever the vendor.
 
 ## Limits (be honest about these)
-- A slot the map does not list reads as 0. Map every slot your PLC's tag table uses.
+- A slot the map does not list has no reading: its tag reads BAD, never a GOOD 0 (LOG-094). Map every slot your PLC's tag table uses.
+- A scaled value that does not fit INT16 is clamped, and its tag reads BAD with the reason "clamped" (audit PL-10). Check the scale.
+- A scaled value is rounded to the nearest integer, a half to the even integer (audit PL-9).
 - Image slots are 16-bit INT. A value that does not fit after scaling is clamped, and the
   driver lists that slot in `last_clamped`. Pick a scale that keeps values in -32768..32767.
 - Byte-swapped 32-bit orders (BADC, DCBA) are not supported yet.

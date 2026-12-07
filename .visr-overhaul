@@ -1,0 +1,12 @@
+This file marks the overhaul tree (VISR_Overhaul). Do not copy it into the main folder (Tata InnoVent).
+
+The main stack on the box runs the images localhost:5000/skn/*:v0.1 in the namespaces aiops, plant
+and fleet. The overhaul tree must never build, push or apply to them (standing order of 2026-10-15,
+audit DP-1 of 2026-12-03). With this file present:
+
+  - the Makefile refuses REG=skn and TAG=v0.1 (its defaults are visr-overhaul and dev)
+  - every script in deploy/ that changes the cluster refuses to run
+    (golive.sh, factory-up.sh, resume.sh, skctl, netpol.sh, faults.sh, proof-run.sh and the others)
+
+The overhaul deploys only with its own images, namespaces and scripts, after the operator decides.
+The preview (deploy/console-preview.sh) uses its own image names and refuses the tag v0.1.

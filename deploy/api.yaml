@@ -49,13 +49,14 @@ spec:
             # Without it, fleet changes and setpoint writes fail closed and /api/fleet says so.
             - { name: FLEET_ENROLL_KEY_FILE,  value: "/run/secrets/visr-fleet/enroll-key" }
             - { name: SCADA_WRITE_TOKEN_FILE, value: "/run/secrets/visr-fleet/scada-write-token" }
+            - { name: CHAOS_TOKEN_FILE,       value: "/run/secrets/visr-fleet/chaos-token" }   # audit PL-6
             - { name: SCADA_URL,         value: "http://tag-server.plant.svc.cluster.local:9300" }
             - { name: VPLC_IMAGE,        value: "localhost:5000/skn/vplc:v0.1" }
             - { name: TASKS_DIR,         value: "/tasks" }
             - { name: DERATE_TARGET_PCT, value: "55" }
             - { name: RELIEF_CHECK_S,    value: "60" }
             # SCENARIOS.md 5: the PS4A injector, and the integrity checks (a pass every RECONCILE_S s).
-            # INTEGRITY_BACKGROUND "0" stops the checks. The PS4A and PS6 faults use SCADA_WRITE_TOKEN.
+            # INTEGRITY_BACKGROUND "0" stops the checks. The PS4A and PS6 faults use CHAOS_TOKEN (audit PL-6).
             - { name: EWS_URL,              value: "http://rogue-ews.plant.svc.cluster.local:8090" }
             - { name: INTEGRITY_BACKGROUND, value: "1" }
             - { name: RECONCILE_S,          value: "5" }

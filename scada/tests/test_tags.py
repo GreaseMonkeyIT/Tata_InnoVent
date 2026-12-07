@@ -105,7 +105,22 @@ def test_tag_table_is_complete_and_addressed():
     assert set(t) == set(by_tag)
 
 
+def _sim_base_devices():
+    """The names of plant/sim/main.py BASE_DEVICES, in order, read from the source (no import)."""
+    import ast
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "plant", "sim", "main.py")
+    with open(path, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "BASE_DEVICES" for t in node.targets):
+            return [call.args[0].value for call in node.value.elts]
+    raise AssertionError("BASE_DEVICES not found in plant/sim/main.py")
+
+
 def test_machine_order_is_the_register_contract():
-    # order MUST match plant/sim/main.py DEVICES — pinned so a reorder breaks loudly
+    # order MUST match plant/sim/main.py DEVICES. Compared with the sim's own list (audit PL-12), and
+    # pinned too, so a reorder on both sides still breaks loudly
+    assert [m[0] for m in MACHINES] == _sim_base_devices()
     assert [m[0] for m in MACHINES] == ["press-1", "press-2", "cnc-1", "qa-scanner-1",
                                         "conveyor-1", "compressor-1", "furnace-1", "chiller-1"]

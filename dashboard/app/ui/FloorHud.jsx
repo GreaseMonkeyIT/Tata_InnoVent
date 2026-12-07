@@ -133,7 +133,7 @@ export default function FloorHud({ sceneRef, markers = [], names = [], labels = 
       ))}
       {labels.filter((l) => !marked.has(l.at)).map((l) => (
         <g key={`o-${l.at}`} data-at={l.at} data-kind="ov" visibility="hidden">
-          <text className="lbl" y={-12} textAnchor="middle" dominantBaseline="central">{l.name}{l.text ? <tspan className="n"> {l.text}</tspan> : null}</text>
+          <text className="lbl" y={-12} textAnchor="middle" dominantBaseline="central">{l.name}{l.text ? <tspan className={`n${l.level ? ` ${l.level}` : ""}`}> {l.text}</tspan> : null}</text>
         </g>
       ))}
       {markers.map((m) => {

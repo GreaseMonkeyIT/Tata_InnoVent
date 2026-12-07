@@ -1,0 +1,33 @@
+{
+  "_about": "Emission factors for the energy ledger. Scope 2 is location-based (GHG Protocol Scope 2 Guidance 2015): purchased electricity x the CEA weighted average of the grid. The CEA factor is per unit of net generation, so the transmission and distribution losses belong to Scope 3, category 3, not here. Research note: references/research_2026-10-18/research_energy_india.md, section 3.",
+  "grid": {
+    "source": "CEA CO2 Baseline Database",
+    "method": "weighted average with cross-border transfers (the Scope 2 inventory factor). The combined margin is for avoided-emission claims, not for the inventory",
+    "factors": [
+      {"version": "20.0", "fy": "2023-24", "t_per_mwh": 0.727, "status": "confirmed",
+       "where": "CEA user guide v20.0 (December 2024), Table S and Table 4"},
+      {"version": "21.0", "fy": "2024-25", "t_per_mwh": 0.710, "status": "secondary",
+       "where": "reported by reclimatize.in and carbonneeti.com; not read in the CEA file (ideas.md 21.6, question 3)"},
+      {"version": "22.0", "fy": "2025-26", "t_per_mwh": 0.675, "status": "secondary",
+       "where": "reported by carbonneeti.com (1,189.04 Mt over 1,761.28 BU); not read in the CEA file"}
+    ]
+  },
+  "natural_gas": {
+    "ef_kg_per_gj_ncv": 56.1,
+    "ef_source": "IPCC 2006 Guidelines, Volume 2, Chapter 1, Table 1.4: 56,100 kg CO2/TJ on a net calorific value basis",
+    "gcv_kcal_per_scm": 10000.0,
+    "gcv_source": "default only. The GCV changes every month: read it from the gas invoice. 10,000 kcal/scm is the PPAC basis of the BPCL conversion sheet (secondary)",
+    "ncv_share_of_gcv": 0.9,
+    "ncv_source": "NCV = 90 % of GCV (BPCL conversion sheet, PPAC basis, secondary)"
+  },
+  "diesel": {
+    "ef_kg_per_gj_ncv": 74.1,
+    "ncv_gj_per_kg": 0.043,
+    "ef_source": "IPCC 2006 Guidelines, Volume 2, Chapter 1, Tables 1.2 and 1.4 (gas/diesel oil): 74,100 kg CO2/TJ and NCV 43.0 TJ/Gg, as reproduced in the EU monitoring regulation 2018/2066, Annex VI",
+    "density_kg_per_l": 0.835,
+    "density_source": "project choice inside the 820 to 845 kg/m3 limit of IS 1460 for diesel (the limit is not confirmed in the primary text)"
+  },
+  "refrigerant": {
+    "note": "chiller-1 holds R-134a. The plant has no leak record, so the ledger reports no refrigerant emission and says so"
+  }
+}

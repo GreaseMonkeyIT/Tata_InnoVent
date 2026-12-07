@@ -19,6 +19,11 @@ HTTP (JSON unless noted):
                                   tags, commands and the documents (wiring)
     GET  /clock                   plant time, speed, anchor, lag, warm-up state, last sample
     GET  /samples?from=i&limit=n  the readings from sample i: rows [i, plant s, [one value per tag]]
+    GET  /meters?from=i&limit=n   the energy ledger's readings from sample i (energy/README.md): the
+                                  registers, counters, machine states and weather as the plant gives
+                                  them (the ledger applies its own meter errors). Rows as /samples,
+                                  with the run's identity: seed, run (made at the service start) and
+                                  newest (the newest sample), so a reader sees a restart (audit EN-4).
     GET  /metrics                 Prometheus text: visr_value{tag, station} for each number of the
                                   last sample (the metric of the console preview), the plant clock
     GET  /faults                  the fault log (the operator and the scorer only)
@@ -39,6 +44,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -86,6 +92,8 @@ class LivePlant:
         self.k = 0                                        # steps taken
         self.n = 0                                        # samples taken
         self.samples = deque(maxlen=max(1, int(keep_s / N.SAMPLE_S)))    # (i, plant s, values)
+        self.meter_tags = None                            # the ledger's tags (energy/meters.py), at the first sample
+        self.meter_samples = deque(maxlen=self.samples.maxlen)
         self.faults = []                                  # the fault log, in the order given
         self._ends = None                                 # the range rule's table, from a separate plant (add_fault)
         for f in faults:
@@ -139,6 +147,7 @@ class LivePlant:
             if len(self.floor.rows) > self.keep_rows + 600:           # trim in blocks, not every row
                 cut = len(self.floor.rows) - self.keep_rows
                 del self.floor.rows[:cut], self.floor.row_t[:cut]
+                self.floor.trim(self.floor.row_t[0])                     # events and states too (LV-3)
         if p.t >= self.rec_from and self.k % self.every == 0:
             tags = p.tags()
             vals = [tags.get(t) for t in self.tags]
@@ -146,6 +155,10 @@ class LivePlant:
                 for i, v in zip(self._inst, self._stream.read([vals[i] for i in self._inst])):
                     vals[i] = v
             self.samples.append((self.n, p.t, vals))
+            if self.meter_tags is None:
+                from energy.meters import ledger_tags
+                self.meter_tags = ledger_tags(tags)
+            self.meter_samples.append((self.n, p.t, [tags.get(t) for t in self.meter_tags]))
             self.n += 1
         self.k += 1
 
@@ -175,6 +188,7 @@ class Service:
         self.lock = threading.Lock()
         self.anchor = None                                # (wall s, plant s), set at the end of the warm-up
         self.stop = threading.Event()
+        self.run_id = f"{plant.seed}-{uuid.uuid4().hex[:12]}"    # this run of the service: a restart makes a new one
 
     def target(self, now=None):
         """The plant time that the clock asks for, None during the warm-up."""
@@ -222,15 +236,19 @@ class Service:
                 "warmup_s": pl.warmup_s, "lead_s": pl.warmup_s - pl.rec_from, "sample_s": N.SAMPLE_S,
                 "dt": pl.dt, "tags": pl.tags, "commands": pl.commands, "wiring": pl.wiring}
 
-    def samples(self, start, limit):
+    def samples(self, start, limit, meters=False):
         with self.lock:
-            rows = list(self.plant.samples)
+            rows = list(self.plant.meter_samples if meters else self.plant.samples)
             n = self.plant.n
+            tags = (self.plant.meter_tags or []) if meters else self.plant.tags
         first = rows[0][0] if rows else n
         start = max(start, first)
         got = rows[start - first:start - first + limit]
-        return {"tags": self.plant.tags, "first": first, "from": start, "next": start + len(got),
-                "rows": [[i, t, v] for i, t, v in got]}
+        out = {"tags": tags, "first": first, "from": start, "next": start + len(got),
+               "rows": [[i, t, v] for i, t, v in got]}
+        if meters:                                        # the run's identity for the energy ledger (EN-4)
+            out.update({"seed": self.plant.seed, "run": self.run_id, "newest": n - 1})
+        return out
 
     def metrics(self):
         with self.lock:
@@ -318,14 +336,14 @@ def handler(svc):
                 return self._json(200, svc.info())
             if u.path == "/clock":
                 return self._json(200, svc.clock())
-            if u.path == "/samples":
+            if u.path in ("/samples", "/meters"):
                 q = parse_qs(u.query)
                 try:
                     start = int(q.get("from", ["0"])[0])
                     limit = int(q.get("limit", [str(MAX_ROWS)])[0])
                 except ValueError:
                     return self._json(400, {"error": "from and limit must be integers"})
-                return self._json(200, svc.samples(start, max(1, min(limit, MAX_ROWS))))
+                return self._json(200, svc.samples(start, max(1, min(limit, MAX_ROWS)), meters=u.path == "/meters"))
             if u.path == "/metrics":
                 return self._send(200, svc.metrics(), "text/plain; version=0.0.4")
             if u.path == "/faults":

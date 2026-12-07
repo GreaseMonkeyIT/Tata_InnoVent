@@ -566,6 +566,9 @@ export class FloorScene {
         const e = this._ease, k = Math.min(1, (now - e.start) / e.dur), s = k * k * (3 - 2 * k);
         this.camera.position.lerpVectors(e.p0, e.p1, s); this.controls.target.lerpVectors(e.t0, e.t1, s); this.controls.update();
         if (k >= 1) this._ease = null;
+      } else if (this.controls.autoRotate) {
+        this.controls.autoRotateSpeed = 0.5;       // key R (2026-12-06): one turn in about 2 min
+        this.controls.update();
       }
       this._applySnapshot(dt);
       this.renderer.render(this.scene, this.camera);

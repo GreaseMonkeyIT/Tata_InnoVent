@@ -1,0 +1,19 @@
+# The build context of every image built from the repository root. Today that is live/Dockerfile
+# only. Both Docker builders read this file: the legacy builder (forge's Docker has no buildx
+# plugin) reads only <context>/.dockerignore and skips a per-Dockerfile file such as
+# live/Dockerfile.dockerignore (audit PH5-1: the whole repository, with the eval cache, went to the
+# builder). The file allows only the pins and the code that the two live services import (the
+# plant service reads the energy ledger's tags from energy/, audit EN-17). The
+# campaigns (eval/results), the day cache (eval/cache), data/, the console's node_modules and the
+# numba caches in __pycache__ stay out. A new image that builds from the root adds its files here.
+*
+!correlation/requirements.txt
+!live/*.py
+!eval/*.py
+!twin/*.py
+!energy/*.py
+!energy/data/
+!plant/model/
+!plant/floor/
+**/__pycache__
+plant/model/*.md

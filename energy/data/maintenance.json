@@ -1,0 +1,122 @@
+{
+  "_about": "The maintenance book of the demo plant: the aging laws, the wear parts with their limits, intervals and costs, and the energy measures of the plan. Each value names its source. A price that no source gave is null: the result counts the part's labour only and says that the price is missing, so a site enters its own purchase price here. A price built partly on an assumption has 'price_assumed', which says what was assumed, and the report marks it '(assumed)'. Indian listings (IndiaMART, TradeIndia) are asking prices of one seller, before GST, read 2026-12-05. A real site replaces them with its own quotes and records.",
+  "currency": "INR",
+  "labour": {
+    "rs_per_h": 100.0,
+    "source": "Jharkhand minimum wage for a highly skilled worker in Area A (Jamshedpur), Rs 800 per day from 1 October 2025 (SGCMS and DCPSOL tables of the notification), over 8 h. A legal minimum: an OEM or contractor visit costs more."
+  },
+  "economics": {
+    "hours_per_year": 7200.0,
+    "hours_per_year_source": "project choice: three shifts on 300 days a year. The plant model has no stop days, so a measured rate per hour is multiplied by these hours to give a year.",
+    "discount_pct": 10.0,
+    "discount_source": "project choice for the NPV of a measure (an SME's cost of money). The payback does not use it."
+  },
+  "aging": {
+    "transformer": {
+      "h_gr_k": 14.3,
+      "y": 1.6,
+      "ref_hot_spot_c": 98.0,
+      "doubling_k": 6.0,
+      "life_years_at_ref": 30.0,
+      "source": "IEC 60076-7:2018 clause 6: V = 2^((theta_h - 98) / 6) for paper that is not thermally upgraded, an expected life of 30 years at the 98 C reference (as summarized in arXiv 2509.15933). H g_r 14.3 K and y 1.6: the plant's transformers (plant/model/catalog.py, IS 1180 level 2 with the IEC 60076-7 values for ONAN distribution transformers)."
+    },
+    "hydraulic_oil": {
+      "ref_c": 60.0,
+      "doubling_c": 10.0,
+      "source": "The Arrhenius rate rule: the oxidation rate doubles and the oil life halves for each 10 C (Machinery Lubrication, 'How heat affects lubricants'; Hydraulics & Pneumatics). The 60 C reference of the Danfoss and Vickers oil-life nomograms. No credit below 60 C (project choice, condition.py)."
+    }
+  },
+  "register": {
+    "_about": "The state of each part at the start of the record: the hours since its last service, the age of a transformer. A real site enters its maintenance records. The demo plant draws them once per factory, uniform over the part's interval (project choice: a plant has parts at all points of their life, the reasoning of audit EN-18). The CNC counters (punch hits, plasma starts) come from the plant itself.",
+    "transformer_age_years": [5.0, 20.0]
+  },
+  "parts": [
+    {
+      "asset": "compressor-1", "part": "4,000 h service: oil, oil filter, air filter, separator",
+      "kind": "consumable", "basis": "counter_hours", "counter": "compressor-1.running_h", "interval": 4000.0, "unit": "running h",
+      "parts_rs": 3000.0, "labour_h": 4.0, "downtime_h": 4.0,
+      "source": "Atlas Copco oil-injected screw maintenance schedule: separator, oil and oil filter at 4,000 running h with Roto-Xtend (manual excerpt); MaintainX GA37 VSD plan: air filter element at 4,000 h. Price: a third-party 4,000 h screw-compressor kit, Rs 3,000 (Macrotech Engineers, IndiaMART), a lower bound: the genuine Atlas Copco kit 2901990063 has no public price. Labour and downtime: project choice."
+    },
+    {
+      "asset": "press-1", "part": "hydraulic oil change (400 l)",
+      "kind": "consumable", "basis": "aging_hours", "aging": "press-1.oil", "interval": 4000.0, "unit": "oil h at 60 C",
+      "parts_rs": 50000.0, "labour_h": 6.0, "downtime_h": 6.0,
+      "source": "Interval: 4,000 working h (Nargesa MP3003 CNC instruction book); Harsle gives 3,000 to 4,000 h for continuous work and a shorter interval when the oil runs hot. Tank 400 l (plant/model/catalog.py PPEB 320/40). Oil Rs 125 per l (Servo System 68 in 210 l drums, Royal Lubricants, TradeIndia). Labour and downtime: project choice."
+    },
+    {
+      "asset": "lmp-1", "part": "hydraulic oil change (6,000 l)",
+      "kind": "consumable", "basis": "aging_hours", "aging": "lmp-1.oil", "interval": 4000.0, "unit": "oil h at 60 C",
+      "parts_rs": 750000.0, "labour_h": 24.0, "downtime_h": 16.0,
+      "source": "As press-1. Tank 6,000 l (catalog LMP 5000). A press of this size usually filters its oil and changes it on an oil analysis: the analysis then sets the date, and this row is the upper bound of its cost. Labour and downtime: project choice."
+    },
+    {
+      "asset": "pierce-1", "part": "punch and die",
+      "kind": "consumable", "basis": "punch", "counter": "pierce-1.punch_hits", "interval": 20000.0, "unit": "hits",
+      "wear_force_gain": 0.15,
+      "parts_rs": 5500.0, "labour_h": 0.17, "downtime_h": 0.17,
+      "source": "Life 20,000 hits, 15 % more force at the end of life and a 600 s change: the plant's punch (plant/model/catalog.py PUNCH_450). Price: D2 round punch and die, 7 to 18 mm, Rs 5,500 per set (Sri Vinayaka Tools, IndiaMART). The force trend gives a second estimate of the hits left (health.py)."
+    },
+    {
+      "asset": "plasma-1", "part": "consumables: electrode, nozzle, shield, swirl ring",
+      "kind": "consumable", "basis": "counter", "counter": "plasma-1.electrode_starts", "interval": 1368.0, "unit": "arc starts",
+      "parts_rs": 5489.0, "price_assumed": "electrode Rs 2,099: the Weldstar list price of electrode 420276 ($26.50) at the ratio of the Indian nozzle listing to its Weldstar price (Rs 2,475 / $31.25 = 79.2). Shield and swirl ring: 20 % of the nozzle and electrode per change, because they outlast several sets (assumption).",
+      "labour_h": 0.08, "downtime_h": 0.08,
+      "source": "Life 1,368 starts of 20 s on 20 mm mild steel at 300 A (Hypertherm, 'Reduce plasma cutting operating costs with XPR300'; plant/model/catalog.py XPR300, change 300 s). Price: XPR300 nozzle Rs 2,475 (Truecon Enterprises, IndiaMART); nozzle 420279 $31.25 and electrode 420276 $26.50 (Weldstar); the rest as in price_assumed."
+    },
+    {
+      "asset": "press-2", "part": "clutch-brake lining (brake stop time)",
+      "kind": "wear", "basis": "condition", "indicator": "max:press-2.brake_stop_ms", "normal": 180.0, "limit": 220.0, "unit": "ms",
+      "parts_rs": 4000.0, "price_assumed": "one friction liner and rivet set, Rs 4,000 (TradeIndia listing, the press it fits not stated), taken as the set of the press-2 brake (assumption).", "labour_h": 8.0, "downtime_h": 8.0,
+      "source": "Normal stop 180 ms and the brake monitor limit 220 ms of the plant's press (plant/model/catalog.py AIDA_NC1_2000; Aida NC1 has brake stop-time monitoring). A longer stop time means a worn brake: the press stops at the limit. Labour: project choice."
+    },
+    {
+      "asset": "blast-1", "part": "dust collector cartridges (8)",
+      "kind": "wear", "basis": "condition", "indicator": "min:blast-1.filter_floor_pa", "normal": 800.0, "limit": 1500.0, "unit": "Pa after pulse cleaning",
+      "parts_rs": 44000.0, "labour_h": 4.0, "downtime_h": 4.0,
+      "source": "Clean drop 800 Pa and the pulse-cleaning trigger 1,500 Pa of the plant's collector (plant/model/catalog.py RRB_16_5). When the drop right after a pulse cleaning reaches the trigger, cleaning no longer recovers the filter. Price: polyester cartridge Rs 5,500 each (IndiaMART listing) x 8 cartridges (project choice: the count is the collector's). Labour: project choice."
+    },
+    {
+      "asset": "tr-1", "part": "insulation life (IEC 60076-7 aging)",
+      "kind": "life", "basis": "insulation", "aging": "tr-1", "unit": "h of life",
+      "parts_rs": 3000.0, "price_assumed": "breakdown voltage Rs 500 and dissolved gas analysis Rs 2,000 per sample (Oorja Technical Services, Indore, IndiaMART); moisture Rs 500, the price of the breakdown test (assumption). Listings for a full oil test give about Rs 3,000 a sample.", "labour_h": 2.0, "downtime_h": 0.0,
+      "calendar_h": 8760.0,
+      "source": "The aging law of data aging.transformer. The yearly oil test is the usual practice of the transformer maintenance codes (IS 10028 part 3); its price is the test laboratory's."
+    },
+    {
+      "asset": "tr-2", "part": "insulation life (IEC 60076-7 aging)",
+      "kind": "life", "basis": "insulation", "aging": "tr-2", "unit": "h of life",
+      "parts_rs": 3000.0, "price_assumed": "as tr-1.", "labour_h": 2.0, "downtime_h": 0.0,
+      "calendar_h": 8760.0,
+      "source": "As tr-1."
+    }
+  ],
+  "indicators": {
+    "_about": "Measured indicators with a normal range from the baseline's normal runs (baseline.fit, 'conditions'). The sign says which side harms: +1 a rise, -1 a fall. Watch at 2 and alarm at 3 standard deviations of the normal blocks (the warning and action limits of a Shewhart chart, ISO 7870-2).",
+    "cool-1.flow_m3h": {"asset": "cool-1-pump", "sign": -1, "what": "cooling water flow (a worn pump gives less)"},
+    "cool-1-tower.approach_c": {"asset": "cool-1-tower", "sign": 1, "what": "tower approach to the wet bulb (fouled fill gives more)"},
+    "compressor-1.element_c": {"asset": "compressor-1", "sign": 1, "what": "air-end outlet temperature"},
+    "press-1.oil_c": {"asset": "press-1", "sign": 1, "what": "hydraulic oil temperature"},
+    "lmp-1.oil_c": {"asset": "lmp-1", "sign": 1, "what": "hydraulic oil temperature"},
+    "washer-1.tank_c": {"asset": "washer-1", "sign": -1, "what": "wash tank temperature (a weak heater holds it lower)"}
+  },
+  "measures": {
+    "vsd_compressor": {
+      "capex_rs": 660000.0, "capex_at_replacement_rs": 220000.0, "life_years": 15.0,
+      "source": "37 kW VSD screw compressor Rs 6,60,000 and the 37 kW fixed-speed model Rs 4,40,000 of the same seller (K K Techno Solutions, IndiaMART): the difference is the cost at the end of the old compressor's life. Saving: the energy that compressor-1 draws unloaded (measured, states.py), an upper bound because a VSD has its own drive losses and a lowest speed. An unloaded screw compressor takes 15 to 35 % of its full-load power (NRCan, Air compressor types and controls). Life: project choice."
+    },
+    "rooftop_solar": {
+      "capex_rs_per_kwp": 45000.0, "life_years": 25.0, "losses_pct": 14.0, "inverter_eff": 0.96,
+      "temp_coeff_per_c": -0.0047, "noct_c": 45.0,
+      "irradiance_file": "data/weather/nasa_power_jamshedpur_2025_hourly_solar.csv",
+      "source": "Capex: the MNRE benchmark for grid-connected rooftop systems above 100 kW up to 500 kW, Rs 45,000 per kW (FY 2020-21, Saur Energy); 2025 vendor prices are Rs 40,000 to 45,000 per kW plus GST (SolarSquare). Losses 14 % and inverter 96 %: the PVWatts version 5 defaults (NREL/TP-6A20-62641). Temperature coefficient -0.47 % per C: the PVWatts standard module. Cell temperature from the NOCT rule (45 C). Irradiance: NASA POWER hourly all-sky surface shortwave, 2025, at the site (22.8 N, 86.18 E), on the horizontal (no tilt gain, a low estimate). Size: the lowest daytime import of the record, so the panels never feed the grid. Life: the usual 25-year module warranty, project choice."
+    },
+    "air_leak_repair": {
+      "labour_h": 16.0, "parts_rs": 0.0, "life_years": 1.0,
+      "source": "A leak survey with an ultrasonic detector and the repair of the leaks it finds: 16 h of labour (project choice). Saving: the excess air of the air model times the compressor's kWh per m3 (baseline.py). The leaks come back, so the measure lasts a year (US DOE: a leak programme repeats)."
+    },
+    "load_shift": {
+      "loads": ["washer-1"],
+      "source": "The washer tank (2,000 l at 80 C) stores heat, so its heater can run earlier, in the off-peak band (22:00 to 06:00, factor 0.85). The process owner must check the hold time. No capex."
+    }
+  }
+}

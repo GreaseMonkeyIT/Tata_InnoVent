@@ -22,7 +22,7 @@ SRC = program("    ready AT %IX0.0 : BOOL;\n    run AT %QX0.0 : BOOL;\n    spd A
               "run := ready;\nIF run THEN spd := LIMIT(0, der, 100); ELSE spd := 0; END_IF;")
 
 TOKEN = "test-write-token"
-SCADA = {"X-Scada-Token": TOKEN}
+SCADA = {"X-Chaos-Token": TOKEN}          # the injector token (audit PL-6)
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -42,7 +42,7 @@ def _call(url, method="GET", body=None, headers=None):
 
 @pytest.fixture
 def ews_server(monkeypatch):
-    monkeypatch.setattr(ews, "WRITE_TOKEN", TOKEN)
+    monkeypatch.setattr(ews, "CHAOS_TOKEN", TOKEN)
     monkeypatch.setattr(ews, "STATE", {"active": False, "last_write_ts": None, "last_error": None})
     port = free_port()
     httpd = ThreadingHTTPServer(("127.0.0.1", port), ews.Handler)
@@ -57,13 +57,13 @@ def ews_server(monkeypatch):
 
 def test_ews_post_token_gate(ews_server, monkeypatch):
     # an empty token disables the POST endpoints (403), fail closed
-    monkeypatch.setattr(ews, "WRITE_TOKEN", "")
+    monkeypatch.setattr(ews, "CHAOS_TOKEN", "")
     for path in ("/fault/PS4A", "/reset"):
         code, out = _call(ews_server + path, "POST", {}, SCADA)
         assert code == 403 and out["active"] is False
     # a bad or missing token is 401
-    monkeypatch.setattr(ews, "WRITE_TOKEN", TOKEN)
-    assert _call(ews_server + "/fault/PS4A", "POST", {}, {"X-Scada-Token": "wrong"})[0] == 401
+    monkeypatch.setattr(ews, "CHAOS_TOKEN", TOKEN)
+    assert _call(ews_server + "/fault/PS4A", "POST", {}, {"X-Chaos-Token": "wrong"})[0] == 401
     assert _call(ews_server + "/reset", "POST", {}, {})[0] == 401
     # the injector never turned on, and it never tried a PLC write
     code, st = _call(ews_server + "/state")

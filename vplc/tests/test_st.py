@@ -123,6 +123,52 @@ def test_task_cannot_write_an_input():
         compile_task(program("    x AT %IW0 : INT;", "x := 1;"))
 
 
+DEEP_VARS = "    a : INT;\n    b : BOOL;"
+
+
+@pytest.mark.parametrize("body, said", [
+    ("a := \u00b2;", "unexpected character"),                                  # a Unicode digit
+    ("\u00e9 := 1;", "unexpected character"),                                  # a Unicode letter
+    ("a := " + " + ".join(["1"] * 1500) + ";", "levels deep"),                 # a long operator chain
+    ("a := " + "(" * 600 + "1" + ")" * 600 + ";", "levels deep"),              # deep brackets
+    ("b := " + "NOT " * 600 + "TRUE;", "levels deep"),                         # a long unary chain
+    ("IF TRUE THEN " * 600 + "a := 1;" + " END_IF;" * 600, "levels deep"),     # deep statements
+])
+def test_odd_or_deep_sources_are_compile_errors(body, said):
+    # audit PL-2: these ended in ValueError or RecursionError, which PUT /task and the boot task missed
+    with pytest.raises(CompileError) as ei:
+        compile_task(program(DEEP_VARS, body))
+    assert said in str(ei.value) and ei.value.line is not None
+
+
+def _deepest(make):
+    """Return (n, Prog) for the largest n whose source make(n) compiles."""
+    from st.parser import MAX_DEPTH
+    for n in range(MAX_DEPTH, 0, -1):
+        try:
+            return n, Prog(program(DEEP_VARS, make(n)))
+        except CompileError:
+            continue
+    raise AssertionError("nothing compiled")
+
+
+def test_the_deepest_accepted_sources_compile_and_scan():
+    # the limits leave room on the Python stack: the deepest accepted source also runs a scan
+    from st.parser import MAX_NEST
+    n, p = _deepest(lambda n: "a := " + " + ".join(["1"] * n) + ";")
+    assert n >= 100
+    p.scan(0)
+    assert p["a"] == n
+    n, p = _deepest(lambda n: "a := " + "(1 + " * n + "1" + ")" * n + ";")
+    assert n >= MAX_NEST - 5
+    p.scan(0)
+    assert p["a"] == n + 1
+    n, p = _deepest(lambda n: "IF TRUE THEN " * n + "a := 5;" + " END_IF;" * n)
+    assert n >= MAX_NEST - 5
+    p.scan(0)
+    assert p["a"] == 5
+
+
 def test_division_by_zero_is_a_runtime_error():
     p = Prog(program("    a : INT := 1;\n    z : INT;\n    b : INT;", "b := a / z;"))
     with pytest.raises(STRuntimeError):

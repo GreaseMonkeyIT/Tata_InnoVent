@@ -14,11 +14,12 @@ vPLC runtime. It only speaks the protocol to the real PLC named by EWS_TARGET.
                      on EWS_TARGET:EWS_PORT (rack 0, slot 1). 200 on success, 502 on a write error.
   POST /reset        clear the active flag. It writes nothing to the PLC.
 
-Every POST needs header X-Scada-Token equal to SCADA_WRITE_TOKEN. An empty token turns the POST
-endpoints off (403), so the injector without a token fails closed. A bad token is 401.
+Every POST needs header X-Chaos-Token equal to CHAOS_TOKEN, the injectors' own token, not the
+setpoint write token (audit PL-6, 2026-12-05). An empty token turns the POST endpoints off (403), so
+the injector without a token fails closed. A bad token is 401.
 
 Env: EWS_HTTP_PORT (8090) · EWS_TARGET · EWS_PORT (102) · EWS_DB (1) · EWS_BYTE (292) ·
-     EWS_VALUE (30) · SCADA_WRITE_TOKEN · BIND_HOST (0.0.0.0).
+     EWS_VALUE (30) · CHAOS_TOKEN · BIND_HOST (0.0.0.0).
 """
 from __future__ import annotations
 
@@ -52,7 +53,7 @@ def _secret(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
 
 
-WRITE_TOKEN = _secret("SCADA_WRITE_TOKEN")
+CHAOS_TOKEN = _secret("CHAOS_TOKEN")
 MAX_BODY = 64 * 1024
 
 _lock = threading.Lock()
@@ -82,10 +83,10 @@ def state() -> dict:
 
 def _gate(token: str | None) -> tuple[int, dict] | None:
     """None when the token is good, else (code, body). An empty token fails closed (403)."""
-    if not WRITE_TOKEN:
-        return 403, {"error": "injector disabled: SCADA_WRITE_TOKEN is empty"}
-    if not token or not hmac.compare_digest(WRITE_TOKEN.encode(), token.encode()):
-        return 401, {"error": "X-Scada-Token does not match"}
+    if not CHAOS_TOKEN:
+        return 403, {"error": "injector disabled: CHAOS_TOKEN is empty"}
+    if not token or not hmac.compare_digest(CHAOS_TOKEN.encode(), token.encode()):
+        return 401, {"error": "X-Chaos-Token does not match"}
     return None
 
 
@@ -173,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
             self._body()                                 # drain and validate any body
         except ValueError as e:
             return self._send(400, {"error": str(e)})
-        token = self.headers.get("X-Scada-Token")
+        token = self.headers.get("X-Chaos-Token")
         if path == "/fault/PS4A":
             code, out = fault_ps4a(token)
         else:
@@ -186,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     print(f"rogue-ews up on :{EWS_HTTP_PORT} | target {TARGET}:{PORT} {_address()} = {VALUE} | "
-          f"POSTs {'enabled' if WRITE_TOKEN else 'DISABLED (SCADA_WRITE_TOKEN empty)'}", flush=True)
+          f"POSTs {'enabled' if CHAOS_TOKEN else 'DISABLED (CHAOS_TOKEN empty)'}", flush=True)
     ThreadingHTTPServer((BIND_HOST, EWS_HTTP_PORT), Handler).serve_forever()
 
 

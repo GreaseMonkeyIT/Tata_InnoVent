@@ -233,3 +233,16 @@ def test_parse_slot():
     for bad in ("%IW64", "%IX8.0", "%XW1", 5, None):
         with pytest.raises(ValueError):
             parse_slot(bad)
+
+def test_a_clamped_value_reads_bad_and_stays_bad():
+    # audit PL-10: before, a value clamped to INT16 stayed GOOD in the historian and Prometheus
+    import fleet
+    import tags
+    table = [{"tag": "A", "area": "iw", "index": 6}, {"tag": "B", "area": "iw", "index": 0}]
+    fresh = {t: {"value": 1.0, "quality": "GOOD", "ts": 100.0} for t in ("A", "B")}
+    got = fleet.mark_clamped(table, fresh, ["%IW6"])
+    assert got["A"]["quality"] == "BAD" and got["A"]["clamped"] and "scale" in got["A"]["reason"]
+    assert got["B"]["quality"] == "GOOD"
+    aged = tags.requality(got, now=101.0)
+    assert aged["A"]["quality"] == "BAD" and aged["B"]["quality"] == "GOOD"
+    assert fleet.mark_clamped(table, fresh, []) is fresh
